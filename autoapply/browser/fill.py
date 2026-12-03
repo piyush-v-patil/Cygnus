@@ -245,6 +245,8 @@ async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
         raise Stuck(blocker, "the page asks for a CAPTCHA or a login before the form")
 
 
+SIMPLIFY_FAILS_MAX = 3      # forms in a row where Simplify's panel did not come, before a run stops
+
 _simplify_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = \
     weakref.WeakKeyDictionary()
 
@@ -676,6 +678,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
                 stats["corrected"] += 1
             log.info("    -> %s", "Ready" if out.lane == READY else
                      f"Needs input ({len(out.missing)} question(s): {', '.join(m['label'][:40] for m in out.missing[:3])})")
+            state["simplify_fails"] = 0
             if not state["probe_done"] or not state.get("marked"):
                 state["probe_done"] = state["marked"] = True
                 _mark_simplify_good(ctx)
@@ -695,8 +698,14 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             record_stuck(ctx, key, str(e), stats, screenshot=await _shot(ctx, page, key))
             if not state["probe_done"] and e.reason.startswith("simplify"):
                 state["stop"] = f"Simplify was updated and autofill failed on the probe form: {e}"
-            elif e.reason in ("simplify_logged_out", "simplify_missing", "simplify_consent", "simplify_not_ready"):
+            elif e.reason in ("simplify_logged_out", "simplify_consent"):
                 state["stop"] = f"Simplify is not usable: {e}"
+            elif e.reason in ("simplify_missing", "simplify_not_ready"):
+                # one board's page without Simplify's panel is that form's problem (Stuck); only
+                # several in a row, with none filled in between, says Simplify itself is down
+                state["simplify_fails"] = state.get("simplify_fails", 0) + 1
+                if state["simplify_fails"] >= SIMPLIFY_FAILS_MAX:
+                    state["stop"] = f"Simplify is not usable ({SIMPLIFY_FAILS_MAX} forms in a row): {e}"
         except BudgetExceeded as e:
             page = getattr(e, "page", None)
             led.set_state(key, SCORED, None, "requeued: budget")

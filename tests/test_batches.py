@@ -369,3 +369,44 @@ def test_batches_whose_jobs_miss_the_cutoff_carry_on_up_to_three_in_a_row(bclien
     note = wait_done(bclient)["note"]
     assert bclient.calls["runs"] == [4, 4, 4]
     assert "3 batches in a row filled nothing" in note and "No next batch starts by itself" in note
+
+
+def test_a_paused_companys_ready_card_does_not_hold_up_the_next_batch(bclient):
+    from autoapply.companies import pause
+
+    from .test_browser import seed
+    seed(bclient.ctx, "greenhouse:p:9", company="Paused Co")
+    led = bclient.ctx.ledger
+    led.set_state("greenhouse:p:9", "filling")
+    led.upsert_application("greenhouse:p:9", lane="ready", fill_plan=[], missing=[])
+    led.set_state("greenhouse:p:9", "ready")
+    assert "once the 1 card(s)" in bclient.get("/lane/ready").text
+    pause(bclient.ctx, "Paused Co")
+    bclient.sess.auto_armed = True
+    bclient.get("/lane/ready")
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [bclient.sess.batch_size]
+
+
+def test_the_batch_row_says_what_the_next_batch_waits_for(bclient):
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    assert "Next batch: once the 1 card(s) in Ready / Needs input are done." in bclient.get("/queue").text
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "2"})
+    wait_done(bclient)
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "2"})
+    bclient.post("/stop-batch", data={"csrf": bclient.csrf})
+    bclient.gate.set()
+    wait_done(bclient)
+    assert "Automatic batches are off: you clicked Stop. Fill next starts them again." in bclient.get("/queue").text
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "0"})
+    assert "Keep going is off: Fill next starts the next batch." in bclient.get("/queue").text
+    assert bclient.get("/batch").json()["auto_status"].startswith("Keep going is off")
+
+
+def test_the_idle_page_check_starts_the_next_batch(bclient):
+    bclient.sess.auto_armed = True                  # e.g. a Fill again ended after you emptied the queue
+    assert bclient.get("/batch").json()["filling"] is False          # the batch-row poll changes nothing
+    assert bclient.get("/batch?idle=1").json()["filling"] is True
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [bclient.sess.batch_size]
