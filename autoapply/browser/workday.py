@@ -73,12 +73,13 @@ _holding_front = contextvars.ContextVar("workday_holding_front", default=False)
 
 
 @contextlib.asynccontextmanager
-async def in_front(page):
+async def in_front(page, ctx=None):
     """One Workday application at a time, in front from sign-in to Review. Simplify fills each
     new page by itself and pauses whenever its tab is hidden ("Please stay on this Workday
-    page"), so no other form may take the front between pages."""
-    from .fill import my_turn
-    if _holding_front.get():
+    page"), so no other form may take the front between pages. When forms fill at once
+    (fill.parallel) it does not pause, and nothing waits."""
+    from .fill import my_turn, parallel
+    if _holding_front.get() or parallel(ctx):
         yield
         return
     async with my_turn("    waiting for the browser's front (another form is using Simplify)"):
@@ -639,12 +640,13 @@ async def simplify_page(ctx, page, hints: dict) -> None:
     page by itself about 1.5 s after it renders (continuous mode, on by default), so wait
     for that fill before clicking Autofill; a click during a fill is ignored anyway."""
     from . import simplify
-    from .fill import stop_if_applied
-    async with in_front(page):
-        try:
-            await page.bring_to_front()
-        except Exception:  # noqa: BLE001
-            pass
+    from .fill import parallel, stop_if_applied
+    async with in_front(page, ctx):
+        if not parallel(ctx):
+            try:
+                await page.bring_to_front()
+            except Exception:  # noqa: BLE001
+                pass
         await stop_if_applied(page)              # Simplify's "already applied" card
         mock = getattr(ctx, "simplify_mock", None)
         if mock is not None:
@@ -861,7 +863,7 @@ async def fill_application(ctx, page, posting_key, resume_name, resume_path, res
     plan: list = []
     missing: list[dict] = []
     generated: list[str] = []
-    async with in_front(page):
+    async with in_front(page, ctx):
         await open_workday(ctx, page, posting_key)
         on_review = await walk(ctx, page, posting_key, plan, missing, generated, resume_name=resume_name,
                                resume_path=resume_path, resume_text=resume_text, posting=posting, desc=desc,
@@ -894,7 +896,7 @@ async def resume(ctx, page, posting_key: str) -> bool:
     row = led.get(posting_key)
     res = app.get("resume_file")
     det = led.details(posting_key) or {}
-    async with in_front(page):
+    async with in_front(page, ctx):
         on_review = await walk(ctx, page, posting_key, plan, missing, [], known=known_answers(old),
                                resume_name=res, resume_path=ctx.resumes.path(res) if res else None,
                                resume_text=ctx.resumes.text(res) if res else "", posting=dict(row.data),
@@ -921,7 +923,7 @@ async def replay(ctx, bs, app: dict):
         plan = [PlanEntry(**{k: v for k, v in e.items() if k in PlanEntry.__dataclass_fields__}) for e in old]
         missing: list[dict] = []
         res = app.get("resume_file")
-        async with in_front(page):
+        async with in_front(page, ctx):
             await open_workday(ctx, page, key)
             on_review = await walk(ctx, page, key, plan, missing, [], known=known_answers(old), resume_name=res,
                                    resume_path=ctx.resumes.path(res) if res else None,

@@ -70,7 +70,7 @@ autoapply settings                               # every setting with the value 
 autoapply cheatsheet                             # the commands for common situations
 autoapply setup new | <part> [<part>...]         # ask only new parts, or only these (work, limits, mail, ...)
 autoapply calibrate [--rescore]                  # label ~40 jobs blind; suggests a cutoff
-autoapply answers list|edit                      # your answer bank
+autoapply answers list|edit|import-simplify      # your answer bank (import: Simplify's saved answers)
 autoapply requeue [--lane stuck|needs_input|ready|all]  # fill queued applications again next run
 autoapply requeue --lane tested                  # after testing: let test-approved jobs be applied for real
 autoapply browser [--url URL]                    # open the tool's browser (Simplify login, profile)
@@ -149,6 +149,14 @@ Set **Daily goal** in Settings → Review & daily goal (5 to 100 a day). The top
 ### Answers page
 
 **Answers** in the app lists every saved answer, newest first, with a filter box. Change an answer (Yes / No buttons for yes/no questions, a text box for the rest) and click **Save**, or **Delete** it so the question goes to Needs input again. The previous `answers.yaml` is kept as `answers.yaml.bak` on each change. Entries a hand edit made unreadable are reported, and left in the file for you to fix. It does the same as `autoapply answers edit`, without Notepad.
+
+**Import from Simplify** (or `autoapply answers import-simplify`) reads Simplify in the tool's browser:
+
+- **Saved answers** (the answers Simplify remembers from past forms) that Cygnus does not have yet are added, marked "from Simplify", so those questions are filled without asking you.
+- Answers you already have are kept as yours.
+- Work authorization, visa and self-identification questions are left out: your profile answers those.
+- **Visa check:** Simplify's own work authorization and sponsorship answers are compared with yours. If they disagree, you are told to fix them at simplify.jobs > Profile (Cygnus corrects them on each form anyway, but Simplify then stops filling them wrong).
+- Simplify must be signed in. The previous `answers.yaml` is kept as `answers.yaml.bak`.
 
 ### Status page
 
@@ -321,18 +329,24 @@ What it reads:
 
 `autoapply mail recent` lists the sender and subject (never the body) of recent Greenhouse, Ashby and Workday emails, which helps when a code or link isn't found. To stop, set `mail.enabled: false`, or delete the app password in your Google account.
 
-### Simplify, one form at a time
+### Simplify, every form at once
 
 Simplify has a setting, *Continue and submit automatically*, that would click Continue, or Submit, by itself. Cygnus switches it off every time it starts the browser. If it can't be switched off, the run stops instead of risking an application you did not approve.
 
-Several forms are filled in parallel (`browser.parallel_tabs`), but Simplify works on one at a time. Simplify pauses while its tab is hidden, so each form comes to the front of the tool's browser for its turn. Cygnus waits for Simplify's own "finished" status. If Simplify doesn't report one, it falls back to watching the Autofill button and the form.
+Several forms are open at once (`browser.parallel_tabs`), and Simplify fills all of them together (**Fill all at once**, `browser.parallel_fill`, on by default):
+
+- **Background tabs.** Simplify itself pauses a fill while its tab is hidden. When the tool's browser starts, Cygnus switches that pause off in its own copy of Simplify (`extensions/simplify`, one line of `contentScriptMain.js`; your normal Chrome is not touched). No tab is pulled to the front, and Workday applications no longer wait for each other. Turn the setting off to restore Simplify's original file and go back to one form at a time, in front.
+- **A new Simplify version** whose code Cygnus does not recognise is left as it is, and forms take turns in front as before. The health check (Status page) says so under "parallel fill".
+- **Starting a fill.** Cygnus starts Simplify with the same message as Simplify's own Alt+Shift+F shortcut, so it works whether or not the panel is open or drawn. If the message is not taken, it clicks the Autofill button as before.
+
+Cygnus waits for Simplify's own "finished" status. If Simplify doesn't report one, it falls back to watching the Autofill button and the form.
 
 ### Speed
 
 Two settings decide how much happens at once. Neither changes what goes into a form. `autoapply setup speed` asks for both.
 
 - **Scoring and fetching.** Job pages are fetched 6 at a time, and Claude scores `llm.parallel_calls` postings at a time (default 4; 1 = one at a time). The results and decisions are the same as one at a time.
-- **Forms open at once** (`browser.parallel_tabs`, default 3). The tool uses one browser window. Simplify only works in the front tab (it pauses whenever its tab is hidden), so it fills one form at a time while Claude works on the others, and one Workday application runs at a time because it keeps the front for its whole walk. Keep the window open; moving it or covering it is fine, minimising it is not. An old `browser.windows` line in `profile.yaml` is ignored.
+- **Forms open at once** (`browser.parallel_tabs`, default 3). The tool uses one browser window, and Simplify fills every open form at the same time (see above). With **Fill all at once** off, Simplify fills one form at a time in front while Claude works on the others, and one Workday application runs at a time. Keep the window open; moving it, covering it or minimising it is fine. An old `browser.windows` line in `profile.yaml` is ignored.
 
 ### US-person-only employers
 

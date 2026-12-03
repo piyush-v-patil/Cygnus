@@ -710,6 +710,21 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return _to_answers(f"Deleted: “{a.original[:80]}”. The question goes to Needs input again "
                            "(the previous file is kept as answers.yaml.bak).", q)
 
+    @app.post("/answers/import-simplify")
+    async def answers_import_simplify(csrf: str = Form("")):
+        check_csrf(csrf)
+        from ..simplify_import import import_from_simplify
+        if sess.filling:
+            return _to_answers("A batch is filling in the tool's browser; import from Simplify when it is done.")
+        async with sess.lock:
+            try:
+                bs = await sess.browser()
+                res = await import_from_simplify(ctx, bs.context)
+            except Exception as e:  # noqa: BLE001 - the browser could not start or Simplify is not loaded
+                log.exception("import from Simplify failed")
+                return _to_answers(f"Could not read Simplify: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+        return _to_answers(res.message())
+
     # ---- Status: counts, spend, last run, health ---------------------------------------
     @app.get("/status", response_class=HTMLResponse)
     async def status_view(request: Request):

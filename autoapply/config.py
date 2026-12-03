@@ -133,6 +133,9 @@ class ResumesCfg(_Strict):
 
 class BrowserCfg(_Strict):
     parallel_tabs: int = Field(3, ge=1, le=8)
+    # Simplify fills every open form at once (the tool's copy of the extension does not pause
+    # in background tabs); off = one form at a time, in front, as before
+    parallel_fill: bool = True
     headless: bool = False
     executable_path: str | None = None   # override Playwright's bundled Chromium
     # Simplify forgets its data-consent card on every launch (see browser/simplify.py);
@@ -356,7 +359,7 @@ class Answer(BaseModel):
     kind: AnswerKind
     answer: str
     added: date = Field(default_factory=date.today)
-    source: Literal["user", "wizard"] = "user"
+    source: Literal["user", "wizard", "simplify"] = "user"
 
     @field_validator("question", "original", "answer", mode="before")
     @classmethod

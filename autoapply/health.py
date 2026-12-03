@@ -111,6 +111,22 @@ def run_health(ctx: Context, probe_browser: bool = True, review: bool = False) -
             except Exception as e:  # noqa: BLE001 - any failure here is a failed check
                 rep.add(f"source {s.name}", False, str(e))
 
+    # Simplify filling every open form at once (its background-tab pause switched off)
+    from .browser.simplify import extension_version, hidden_pause_state
+    if extension_version(ctx.paths.extension) is not None:
+        if not profile.browser.parallel_fill:
+            rep.add("parallel fill", True, "off: Simplify fills one form at a time, in front (Settings > Fill all at once)",
+                    warn_only=True)
+        else:
+            state = hidden_pause_state(ctx.paths.extension)
+            msgs = {"patched": (True, "Simplify fills every open form at once"),
+                    "original": (True, "Simplify will fill every open form at once (set up when the browser starts)"),
+                    "unknown": (False, "this Simplify version is not recognised, so forms take turns in front "
+                                       "(slower, still works); browser/simplify.py HIDDEN_CHECK needs updating"),
+                    "missing": (False, "Simplify's content script is missing: run `autoapply setup simplify`")}
+            ok, msg = msgs[state]
+            rep.add("parallel fill", ok, msg, warn_only=not ok)
+
     # 2/3. Simplify extension, login, version
     if probe_browser and rep.ok:
         from .browser.simplify import health_probe
