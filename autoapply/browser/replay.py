@@ -3,6 +3,11 @@
 A filled tab does not survive hours until review, so approval usually means:
 reopen the form, run Simplify again, apply the plan's non-Simplify values (no
 new Claude calls), and verify every planned value is present.
+
+To open a form for you to check (`quick`), the plan is typed in whole, including
+what Simplify filled the first time, without waiting for Simplify's turn: seconds
+instead of a full autofill. If that does not match the plan, the form is refilled
+the usual way.
 """
 from __future__ import annotations
 
@@ -11,7 +16,7 @@ import logging
 from ..ats import form_hints, parse_key
 from ..normalize import normalize_question
 from .fields import Field, FillError, enumerate_fields, fill_field
-from .fill import Stuck, form_url, open_form, run_simplify
+from .fill import AlreadyApplied, Stuck, form_url, open_form, run_simplify, stop_if_applied
 
 log = logging.getLogger(__name__)
 
@@ -62,11 +67,14 @@ async def verify_plan(page, plan: list[dict], hints: dict) -> list[str]:
     return problems
 
 
-async def apply_plan(ctx, page, plan: list[dict], hints: dict, resume_path=None) -> list[str]:
+async def apply_plan(ctx, page, plan: list[dict], hints: dict, resume_path=None,
+                     with_simplify: bool = False) -> list[str]:
+    """Type the plan into the form. Simplify's entries are left to Simplify unless
+    `with_simplify` (a quick reopen: no Simplify run)."""
     fields = await enumerate_fields(page, hints)
     problems = []
     for e in plan:
-        if e["source"] == "simplify":
+        if e["source"] == "simplify" and not with_simplify:
             continue
         f = _match(fields, e)
         if f is None:
@@ -82,8 +90,9 @@ async def apply_plan(ctx, page, plan: list[dict], hints: dict, resume_path=None)
     return problems
 
 
-async def replay(ctx, bs, app: dict) -> object:
-    """Open a fresh tab with the plan applied. Raises Stuck with a clear reason."""
+async def replay(ctx, bs, app: dict, quick: bool = False) -> object:
+    """Open a fresh tab with the plan applied. Raises Stuck with a clear reason.
+    quick: type the whole plan in without running Simplify; the usual refill if it does not match."""
     key = app["posting_key"]
     if parse_key(key).ats == "workday":
         from .workday import replay as workday_replay
@@ -91,6 +100,27 @@ async def replay(ctx, bs, app: dict) -> object:
     hints = form_hints(parse_key(key).ats)
     plan = app.get("fill_plan") or []
     resume_path = ctx.resumes.path(app["resume_file"]) if app.get("resume_file") else None
+    if quick and any(e["source"] == "simplify" for e in plan):
+        page = await bs.new_page()
+        try:
+            await open_form(page, form_url(ctx, key), hints, ctx.profile.browser.page_timeout_s)
+            await stop_if_applied(page)
+            problems = await apply_plan(ctx, page, plan, hints, resume_path, with_simplify=True)
+            await page.wait_for_timeout(300)
+            problems += await verify_plan(page, plan, hints)
+            if not problems:
+                return page
+            log.info("quick reopen of %s did not match its plan (%s); refilling with Simplify",
+                     key, "; ".join(problems)[:300])
+        except AlreadyApplied as e:
+            e.page = page                     # the caller records it and keeps the tab
+            raise
+        except Exception as e:  # noqa: BLE001 - any trouble: the usual refill below
+            log.info("quick reopen of %s failed (%s); refilling with Simplify", key, type(e).__name__)
+        except BaseException:
+            await page.close()
+            raise
+        await page.close()
     page = await bs.new_page()
     try:
         await open_form(page, form_url(ctx, key), hints, ctx.profile.browser.page_timeout_s)

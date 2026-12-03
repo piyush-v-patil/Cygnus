@@ -62,6 +62,7 @@ class Session:
         self.filling = False
         self.batch_note = ""               # how the last batch went (or that one is running)
         self.batch_task = None
+        self.bg = None                     # answers being typed into other open forms
         self.health_ok = False             # the full health check passed once this session
 
     async def browser(self):
@@ -261,7 +262,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             note = "The form is in front in the tool's browser."
             if tab is None or tab.is_closed():
                 try:
-                    tab = await replay(ctx, bs, ctx.ledger.application(key))
+                    tab = await replay(ctx, bs, ctx.ledger.application(key), quick=True)
                     note = "Reopened and refilled the form in the tool's browser."
                 except NeedsInputError as e:
                     tab = getattr(e, "page", None)
@@ -317,12 +318,24 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             if show:
                 msg += " Open the form when the batch is done."
             return msg
-        if added and ctx.live_tabs():
-            from ..browser.submit import type_into_tab
+        from ..browser.submit import type_into_tab
+        if added.get(key) and ctx.has_live_tab(key):        # this card's form first: you look at it next
             async with held():
-                typed = [k for k, entries in added.items() if await type_into_tab(ctx, k, entries)]
-            if typed:
-                msg += f" Typed into {len(typed)} open tab(s)."
+                if await type_into_tab(ctx, key, added[key]):
+                    msg += " Typed into its open tab."
+        elsewhere = {k: v for k, v in added.items() if k != key and ctx.has_live_tab(k)}
+        if elsewhere:
+            # the other open forms that ask the same question: typed in after this reply, so
+            # Save (and Save & open) does not wait for them
+            async def type_elsewhere():
+                try:
+                    async with sess.lock:
+                        for k, entries in elsewhere.items():
+                            await type_into_tab(ctx, k, entries)
+                except Exception:  # noqa: BLE001 - a form that misses it is refilled on approval
+                    log.exception("typing answers into other open forms failed")
+            sess.bg = asyncio.create_task(type_elsewhere())
+            msg += f" Typing it into {len(elsewhere)} other open form(s) in the background."
         others = [k for k in res["ready"] if k != key]
         if others:
             msg += f" {len(others)} other application(s) moved to Ready."

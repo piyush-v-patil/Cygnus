@@ -137,7 +137,22 @@ td:first-child{width:32%;color:var(--muted)}td:last-child{width:1%;white-space:n
 .lbl label{font-weight:600}.key{color:var(--muted);font:12px ui-monospace,SFMono-Regular,Consolas,monospace;margin-top:2px;word-break:break-all}
 .def{font-size:11px;font-weight:600;color:var(--muted);background:var(--subtle);border-radius:999px;padding:1px 7px;vertical-align:1px}
 .ctl select{max-width:320px}.ctl input[type=text]{max-width:420px}.ctl textarea{min-height:0;max-width:420px}
-.multi{display:flex;gap:14px;flex-wrap:wrap}.multi label{display:flex;gap:6px;align-items:center}
+.multi{display:flex;gap:8px;flex-wrap:wrap;max-width:640px}
+.pick input,.seg input{position:absolute;opacity:0;pointer-events:none}
+.pick span,.seg span{display:inline-flex;align-items:center;height:30px;padding:0 12px;border:1px solid var(--line-2);border-radius:999px;cursor:pointer;color:var(--muted);background:var(--card);font-weight:500;user-select:none}
+.pick span::before{content:"";width:14px;height:14px;border:1.5px solid var(--line-2);border-radius:4px;margin-right:7px;box-sizing:border-box}
+.pick input:checked+span{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.pick input:checked+span::before{background:var(--accent);border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--card)}
+.pick input:focus-visible+span,.seg input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:8px;overflow:hidden}
+.seg label+label span{border-left:1px solid var(--line-2)}
+.seg span{border:0;border-radius:0;height:30px;padding:0 16px}
+.seg input:checked+span{background:var(--accent);color:#fff}
+.times{display:flex;gap:8px}.times input{width:130px;padding:6px 8px;border:1px solid var(--line-2);border-radius:6px;background:var(--card);color:var(--text);font:inherit}
+details.adv{margin-top:6px;border-top:1px solid var(--line)}
+details.adv>summary{cursor:pointer;color:var(--muted);font-weight:500;padding:10px 0 4px}
+details.adv>summary:hover{color:var(--text)}
+.ctl input[type=number]{max-width:200px}
 pre.ro{background:var(--subtle);border-radius:6px;padding:10px 12px;margin:10px 0 0;overflow:auto;font-size:12.5px;white-space:pre-wrap}
 .savebar{position:sticky;bottom:0;display:flex;gap:10px;justify-content:flex-end;align-items:center;padding:12px 0;background:linear-gradient(transparent,var(--bg) 30%)}
 .savebar .meta{margin-right:auto}

@@ -1,4 +1,34 @@
-{% extends "base.html" %}{% block body %}
+{% extends "base.html" %}
+{% macro field(s, r) %}{% set fid = 'f-' ~ r.path|replace('.', '-') %}
+  <div class="row"{% if r.when %} data-when="f:{{r.when[0]}}" data-is="{{r.when[1]}}"{% endif %}>
+    <div class="lbl"><label for="{{fid}}">{{r.label}}</label>{% if r.default %} <span class="def">default</span>{% endif %}
+      <div class="key">{{r.path}}</div></div>
+    <div class="ctl">
+    {% if r.kind != 'readonly' %}<input type="hidden" name="seen" value="{{r.path}}">{% endif %}
+    {% if r.kind == 'bool' %}
+      <div class="seg" id="{{fid}}" role="radiogroup" aria-label="{{r.label}}">
+        <label><input type="radio" name="f:{{r.path}}" value="true" {{'checked' if r.value == true}}><span>Yes</span></label>
+        <label><input type="radio" name="f:{{r.path}}" value="false" {{'checked' if r.value == false}}><span>No</span></label>
+        {% if r.nullable %}<label><input type="radio" name="f:{{r.path}}" value="" {{'checked' if r.value is none}}><span>{{'Ask me' if s.name == 'work' else 'Not set'}}</span></label>{% endif %}
+      </div>
+    {% elif r.kind == 'select' %}
+      <select id="{{fid}}" name="f:{{r.path}}">
+        {% for v, label in r.choices %}<option value="{{v}}" {{'selected' if v == r.text}}>{{label}}</option>{% endfor %}</select>
+    {% elif r.kind == 'multi' %}
+      <div class="multi" id="{{fid}}">{% for v, label in r.choices %}<label class="pick"><input type="checkbox" name="f:{{r.path}}" value="{{v}}" {{'checked' if v in r.value}}><span>{{label}}</span></label>{% endfor %}</div>
+    {% elif r.kind == 'times' %}
+      <div class="times" id="{{fid}}">{% for i in range(2) %}<input type="time" name="f:{{r.path}}" value="{{r.value[i] if r.value|length > i}}" aria-label="{{'First' if i == 0 else 'Second'}} run time">{% endfor %}</div>
+    {% elif r.kind == 'lines' %}
+      <textarea id="{{fid}}" name="f:{{r.path}}" rows="{{ [r.value|length + 1, 3]|max }}" placeholder="one per line">{{r.text}}</textarea>
+    {% elif r.kind in ('int', 'float') %}
+      <input id="{{fid}}" type="number" step="any" name="f:{{r.path}}" value="{{r.text}}"{% if r.nullable %} placeholder="none"{% endif %}>
+    {% elif r.kind == 'text' %}
+      <input id="{{fid}}" type="text" name="f:{{r.path}}" value="{{r.text}}">
+    {% else %}<pre class="ro">{{r.yaml or '(empty)'}}</pre>{% endif %}
+    {% if r.help %}<div class="from">{{r.help}}</div>{% endif %}
+    </div>
+  </div>{% endmacro %}
+{% block body %}
 <p class="intro">Every setting with the value in use. <span class="def">default</span> marks a built-in value
 (not in your profile.yaml yet). Only what you change is saved to <code>{{profile_path}}</code>; the previous file is kept
 as a dated backup.</p>
@@ -9,33 +39,12 @@ as a dated backup.</p>
 <section class="card plain set" id="s-{{s.name}}">
   <h2>{{s.title}}</h2>{% if s.about %}<p class="meta">{{s.about}}</p>{% endif %}
   {% if not s.editable %}<pre class="ro">{{s.yaml}}</pre>
-  {% else %}{% for r in s.rows %}{% set fid = 'f-' ~ r.path|replace('.', '-') %}
-  <div class="row">
-    <div class="lbl"><label for="{{fid}}">{{r.label}}</label>{% if r.default %} <span class="def">default</span>{% endif %}
-      <div class="key">{{r.path}}</div></div>
-    <div class="ctl">
-    {% if r.kind != 'readonly' %}<input type="hidden" name="seen" value="{{r.path}}">{% endif %}
-    {% if r.kind == 'bool' %}
-      <select id="{{fid}}" name="f:{{r.path}}">
-        {% if r.nullable %}<option value="" {{'selected' if r.value is none}}>{{'Ask me' if s.name == 'work' else 'Not set'}}</option>{% endif %}
-        <option value="true" {{'selected' if r.value == true}}>Yes</option>
-        <option value="false" {{'selected' if r.value == false}}>No</option></select>
-    {% elif r.kind == 'choice' %}
-      <select id="{{fid}}" name="f:{{r.path}}">
-        {% if r.nullable %}<option value="" {{'selected' if r.value is none}}>Not set</option>{% endif %}
-        {% for c in r.choices %}<option value="{{c}}" {{'selected' if r.value == c}}>{{c}}</option>{% endfor %}</select>
-    {% elif r.kind == 'multi' %}
-      <div class="multi" id="{{fid}}">{% for c in r.choices %}<label><input type="checkbox" name="f:{{r.path}}" value="{{c}}" {{'checked' if c in r.value}}> {{c}}</label>{% endfor %}</div>
-    {% elif r.kind == 'lines' %}
-      <textarea id="{{fid}}" name="f:{{r.path}}" rows="{{ [r.value|length + 1, 3]|max }}" placeholder="one per line">{{r.text}}</textarea>
-    {% elif r.kind in ('int', 'float') %}
-      <input id="{{fid}}" type="text" inputmode="decimal" name="f:{{r.path}}" value="{{r.text}}" {% if r.nullable %}placeholder="none"{% endif %}>
-    {% elif r.kind == 'text' %}
-      <input id="{{fid}}" type="text" name="f:{{r.path}}" value="{{r.text}}">
-    {% else %}<pre class="ro">{{r.yaml or '(empty)'}}</pre>{% endif %}
-    {% if r.help %}<div class="from">{{r.help}}</div>{% endif %}
-    </div>
-  </div>{% endfor %}{% endif %}
+  {% else %}
+  {% for r in s.rows if not r.advanced %}{{ field(s, r) }}{% endfor %}
+  {% set adv = s.rows|selectattr('advanced')|list %}
+  {% if adv %}<details class="adv"><summary>Advanced ({{adv|length}})</summary>
+  {% for r in adv %}{{ field(s, r) }}{% endfor %}</details>{% endif %}
+  {% endif %}
 </section>{% endfor %}
 <div class="savebar"><span class="meta" id="unsaved" hidden>Unsaved changes</span>
   <a class="btn" href="/settings">Undo changes</a><button class="primary">Save changes</button></div>
@@ -43,7 +52,16 @@ as a dated backup.</p>
 <script>
 (function(){
   var f = document.getElementById('settings'), note = document.getElementById('unsaved'), dirty = false;
-  f.addEventListener('input', function(){ dirty = true; note.hidden = false; });
+  // a field that only matters for one value of another (metros: only with "Only some metro areas")
+  function when(){
+    f.querySelectorAll('[data-when]').forEach(function(row){
+      var other = f.elements[row.dataset.when];
+      row.hidden = !!other && other.value !== row.dataset.is;
+    });
+  }
+  when();
+  f.addEventListener('input', function(){ dirty = true; note.hidden = false; when(); });
+  f.addEventListener('change', when);
   f.addEventListener('submit', function(){ dirty = false; });
   window.addEventListener('beforeunload', function(e){ if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 })();

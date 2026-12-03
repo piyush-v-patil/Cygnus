@@ -45,21 +45,63 @@ READ_ONLY: dict[str, tuple[str, str]] = {
     "resumes": ("Resumes", "autoapply setup resumes"),
 }
 HIDDEN = {"browser.headless", "fit.order"}
+# shown folded under "Advanced": rarely changed
+ADVANCED = {"browser.executable_path", "browser.autofill_timeout_s", "browser.workday_form_timeout_s",
+            "browser.form_timeout_s", "browser.tab_max_age_min", "browser.page_timeout_s", "llm.server_fallback",
+            "llm.pricing", "review.port", "mail.imap_host", "mail.wait_s", "workday.after_create_wait_s",
+            "notifications.ping_group_threshold"}
+# a field shown only while another one has a value: path -> (other path, value)
+SHOWN_WHEN = {"filters.metros": ("filters.location", "metros")}
+
+
+def _options() -> dict[str, dict]:
+    """Values to pick from, by setting, each with how it is shown. Lists become checkboxes,
+    single values a dropdown; a value already in your profile is always kept as an option."""
+    from ..llm.client import KNOWN_PRICES
+    from ..llm.score import ROLES
+    from ..setup_wizard import TIERS
+    role_names = {"ml-ai": "ML / AI", "devops-sre": "DevOps / SRE", "qa-test": "QA / test",
+                  "fullstack": "Full stack"}
+    n = lambda vals: {v: str(v) for v in vals}  # noqa: E731
+    return {
+        "filters.tiers": {t: {"intern": "Intern", "newgrad": "New grad", "experienced": "Experienced"}.get(t, t)
+                          for t in TIERS},
+        "filters.roles": {r: role_names.get(r, r[:1].upper() + r[1:]) for r in ROLES},
+        "filters.location": {"us_or_remote": "Anywhere in the US, or remote", "metros": "Only some metro areas",
+                             "remote_only": "Remote only"},
+        "filters.ats_allowed": {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever",
+                                "workday": "Workday"},
+        "filters.per_company_cap": {None: "No cap", **n([1, 2, 3, 5, 10])},
+        "fit.cutoff": n(range(40, 95, 5)),
+        "fit.low_fit": {"hold": "Hold (fill later if the cutoff drops)", "skip": "Skip for good"},
+        "limits.per_company_per_run": {None: "No limit", **n([1, 2, 3, 5])},
+        "limits.company_max": {None: "Off", **n([1, 2, 3, 4, 5, 10])},
+        "limits.company_days": {d: f"{d} days" for d in (7, 14, 30, 60, 90)},
+        "browser.simplify_consent": {"essentials": "Essentials only", "accept": "Accept"},
+        "browser.keep_tabs_max": n([0, 5, 10, 15, 20, 30, 45, 60]),
+        "llm.score_model": n(KNOWN_PRICES),
+        "llm.write_model": n(KNOWN_PRICES),
+        "llm.monthly_budget_usd": {v: f"${v}" for v in (5, 10, 20, 30, 50, 75, 100)},
+        "schedule.mode": {"manual": "Off (I run it myself)", "daily": "Once a day", "twice_daily": "Twice a day"},
+        "schedule.time_limit_hours": {h: f"{h} h" for h in (1, 2, 3, 4)},
+        "schedule.limit": {None: "No limit", **n([10, 20, 30, 50, 75, 100])},
+        "notifications.needs_input_ping": {"immediate": "A message for each", "summary_only": "Only in the run summary"},
+    }
 NEEDS_RESTART = {"review.port", "notifications.discord", "notifications.needs_input_ping",
                  "notifications.ping_group_threshold", "mail.enabled", "mail.imap_host"}
 
 HELP: dict[str, str] = {
-    "filters.tiers": "Job tiers to apply to, one per line (newgrad, experienced, ...).",
-    "filters.roles": "Role families to apply to, one per line.",
-    "filters.location": "us_or_remote: anywhere in the US or remote · metros: only the metros below · "
-                        "remote_only: remote postings only.",
-    "filters.metros": "With location = metros: the metro areas, one per line.",
+    "filters.tiers": "Job levels to apply to.",
+    "filters.roles": "Kinds of roles to apply to.",
+    "filters.location": "Where the job may be.",
+    "fit.low_fit": "What happens to postings below the cutoff.",
+    "notifications.needs_input_ping": "When an application needs your answers.",
+    "filters.metros": "The metro areas, one per line (e.g. Seattle, Austin).",
     "filters.ats_allowed": "Job sites to apply on. Workday also needs a Workday login.",
-    "filters.per_company_cap": "Most applications ever to one company. Empty = no cap.",
+    "filters.per_company_cap": "Most applications ever to one company.",
     "fit.cutoff": "Postings scoring below this are not filled (default 65).",
-    "fit.low_fit": "Below the cutoff: hold = park it (filled later if the cutoff drops) · skip = drop it for good.",
-    "limits.per_company_per_run": "Postings filled per company in one run. Empty = no limit.",
-    "limits.company_max": "Pause a company after this many applications sent within the days below. Empty = off.",
+    "limits.per_company_per_run": "Postings filled per company in one run.",
+    "limits.company_max": "Pause a company after this many applications sent within the days below.",
     "limits.company_days": "The window for the limit above, in days.",
     "work.relocate": "“Are you willing to relocate?”",
     "work.anywhere_in_us": "“Are you open to any of our US locations?”",
@@ -84,13 +126,10 @@ HELP: dict[str, str] = {
     "llm.server_fallback": "Let the API fall back to another model when the write model refuses.",
     "llm.parallel_calls": "Scoring calls at once (1-8).",
     "llm.pricing": "Prices per model; empty uses the built-in table.",
-    "schedule.mode": "manual = no automatic runs.",
-    "schedule.times": "Run times, HH:MM, one per line (two for twice_daily).",
+    "schedule.times": "When it runs (the second time is for twice a day).",
     "schedule.time_limit_hours": "Longest a scheduled run may take.",
-    "schedule.limit": "Applications per scheduled run. Empty = no limit.",
+    "schedule.limit": "Applications per scheduled run.",
     "notifications.discord": "Send run summaries and alerts to your Discord webhook.",
-    "notifications.needs_input_ping": "immediate = a message per Needs-input application · "
-                                      "summary_only = only in the run summary.",
     "notifications.ping_group_threshold": "More Needs-input applications than this in a run go in one message.",
     "testing.never_submit": "Never click Submit, in every run and review (like --test).",
     "review.port": "Port of this page on your PC.",
@@ -136,7 +175,23 @@ def _kind(ann) -> tuple[str, list, bool]:
     return "readonly", [], nullable
 
 
+def _small_range(info) -> tuple[int, int] | None:
+    """(ge, le) of an int field whose range is short enough for a dropdown."""
+    lo = next((m.ge for m in info.metadata if getattr(m, "ge", None) is not None), None)
+    hi = next((m.le for m in info.metadata if getattr(m, "le", None) is not None), None)
+    return (lo, hi) if lo is not None and hi is not None and hi - lo <= 12 else None
+
+
+LABELS = {"ats_allowed": "Job sites", "per_company_cap": "Most ever per company",
+          "per_company_per_run": "Per company, per run", "company_max": "Pause a company after",
+          "company_days": "Within", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once",
+          "parallel_calls": "Scoring calls at once", "only_resume_employers": "Only resume employers",
+          "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff"}
+
+
 def _label(name: str) -> str:
+    if name in LABELS:
+        return LABELS[name]
     for end, unit in (("_s", " (seconds)"), ("_min", " (minutes)"), ("_usd", " (USD)")):
         if name.endswith(end):
             name = name[: -len(end)] + unit
@@ -165,6 +220,7 @@ def _yaml(value) -> str:
 def sections(profile: Profile, given: dict) -> list[dict]:
     """Everything the page shows: editable sections first, then the read-only ones."""
     out = []
+    options = _options()
     for name, (title, about) in SECTIONS.items():
         model: BaseModel = getattr(profile, name)
         mine = given.get(name) if isinstance(given.get(name), dict) else {}
@@ -179,10 +235,31 @@ def sections(profile: Profile, given: dict) -> list[dict]:
                 value = value.model_dump(mode="json")
             elif isinstance(value, dict):
                 value = {k: v.model_dump(mode="json") if isinstance(v, BaseModel) else v for k, v in value.items()}
-            rows.append({"path": path, "label": _label(field), "kind": kind, "choices": choices,
-                         "nullable": nullable, "value": value, "text": _text(value, kind),
-                         "yaml": _yaml(value) if kind == "readonly" else "",
-                         "default": field not in mine, "help": HELP.get(path, "")})
+            base, opts = ("text" if kind in ("choice", "multi", "lines") else kind), options.get(path)
+            if opts is None and kind == "int" and _small_range(info):
+                lo, hi = _small_range(info)
+                opts = {v: str(v) for v in range(lo, hi + 1)}
+            if opts is None and kind in ("choice", "multi"):
+                opts = {c: str(c) for c in choices}
+            if path == "schedule.times":
+                kind = "times"
+            elif opts is not None and kind == "lines":
+                kind, base = "multi", "text"
+            elif opts is not None and kind != "multi":
+                kind = "select"
+            pairs = []
+            if opts is not None:
+                opts = dict(opts)
+                for v in (value if isinstance(value, list) else [value]):   # yours is always an option
+                    if v not in opts and not (v is None and not nullable):
+                        opts[v] = "Not set" if v is None else str(v)
+                if nullable and None not in opts and kind == "select":
+                    opts = {None: "Not set", **opts}
+                pairs = [("" if v is None else _text(v, base), label) for v, label in opts.items()]
+            rows.append({"path": path, "label": _label(field), "kind": kind, "base": base, "choices": pairs,
+                         "nullable": nullable, "value": value, "text": _text(value, "lines" if kind in ("lines", "times") else base),
+                         "yaml": _yaml(value) if kind == "readonly" else "", "advanced": path in ADVANCED,
+                         "when": SHOWN_WHEN.get(path), "default": field not in mine, "help": HELP.get(path, "")})
         out.append({"name": name, "title": title, "about": about, "rows": rows, "editable": True})
     for name, (title, command) in READ_ONLY.items():
         value = getattr(profile, name)
@@ -198,9 +275,17 @@ def _parse(row: dict, raw: str | list[str]):
     """The value typed into a field, as the setting's type. SettingsError if it is not one."""
     kind, label = row["kind"], row["label"]
     if kind == "multi":
-        picked = [c for c in row["choices"] if c in raw]
-        return picked
+        return [_typed(v, row["base"]) for v, _ in row["choices"] if v in raw]
+    if kind == "times":
+        times = raw if isinstance(raw, list) else [raw]
+        return [t.strip() for t in times if t and t.strip()]
     raw = raw.strip() if isinstance(raw, str) else raw
+    if kind == "select":
+        if raw not in [v for v, _ in row["choices"]]:
+            raise SettingsError(f"{label}: choose one of the options.")
+        if raw == "":
+            return None
+        return _parse({**row, "kind": row["base"], "nullable": False}, raw)
     if kind == "lines":
         return [line.strip() for line in raw.splitlines() if line.strip()]
     if raw == "":
@@ -213,10 +298,6 @@ def _parse(row: dict, raw: str | list[str]):
         if raw not in ("true", "false"):
             raise SettingsError(f"{label}: choose Yes or No.")
         return raw == "true"
-    if kind == "choice":
-        if raw not in [str(c) for c in row["choices"]]:
-            raise SettingsError(f"{label}: choose one of {', '.join(map(str, row['choices']))}.")
-        return raw
     if kind == "int":
         try:
             return int(raw)
@@ -230,6 +311,13 @@ def _parse(row: dict, raw: str | list[str]):
     return raw
 
 
+def _typed(v: str, base: str):
+    try:
+        return int(v) if base == "int" else float(v) if base == "float" else v
+    except ValueError:
+        return v
+
+
 def changes(profile: Profile, given: dict, form) -> dict:
     """The settings the form changed, as a partial profile.yaml. `form` has getlist()."""
     seen = set(form.getlist("seen"))
@@ -241,8 +329,10 @@ def changes(profile: Profile, given: dict, form) -> dict:
             if row["kind"] == "readonly" or row["path"] not in seen:
                 continue
             name = "f:" + row["path"]
-            raw = form.getlist(name) if row["kind"] == "multi" else (form.get(name) or "")
+            raw = form.getlist(name) if row["kind"] in ("multi", "times") else (form.get(name) or "")
             new = _parse(row, raw)
+            if row["kind"] == "multi" and sorted(map(str, new)) == sorted(map(str, row["value"])):
+                continue                          # the same picks (the page lists them in its own order)
             if new != row["value"]:
                 section, field = row["path"].split(".", 1)
                 partial.setdefault(section, {})[field] = new

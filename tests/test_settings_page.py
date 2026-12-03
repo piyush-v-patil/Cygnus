@@ -26,8 +26,10 @@ def form_of(page: str) -> list[tuple[str, str]]:
     for name, body in re.findall(r'<select id="[^"]+" name="([^"]+)">(.*?)</select>', page, re.S):
         sel = re.search(r'<option value="([^"]*)" selected>', body)
         out.append((name, sel.group(1) if sel else re.search(r'<option value="([^"]*)"', body).group(1)))
-    for name, value in re.findall(r'<input id="[^"]+" type="text"[^>]* name="([^"]+)" value="([^"]*)"', page):
+    for name, value in re.findall(r'<input id="[^"]+" type="(?:text|number)"[^>]* name="([^"]+)" value="([^"]*)"', page):
         out.append((name, value))
+    out += re.findall(r'<input type="radio" name="([^"]+)" value="([^"]*)" checked>', page)
+    out += re.findall(r'<input type="time" name="([^"]+)" value="([^"]*)"', page)
     for name, body in re.findall(r'<textarea id="[^"]+" name="([^"]+)"[^>]*>(.*?)</textarea>', page, re.S):
         out.append((name, body))
     out += re.findall(r'<input type="checkbox" name="([^"]+)" value="([^"]+)" checked>', page)
@@ -52,48 +54,52 @@ def test_page_shows_every_section_and_read_only_ones(sclient):
         assert title in page
     assert "autoapply setup preferences" in page and "opt_stem_opt" in page   # visa: shown, not a field
     assert 'name="f:visa.' not in page and 'name="f:browser.headless"' not in page
-    assert 'name="f:fit.cutoff" value="65"' in page
+    assert '<option value="65" selected>65</option>' in page
+    assert 'value="security" ><span>Security</span>' in page           # roles to pick, not to type
+    assert '<details class="adv"><summary>Advanced' in page
+    assert 'data-when="f:filters.location" data-is="metros"' in page
     assert re.search(r'Cutoff</label> <span class="def">default</span>', page)
-    assert 'Parallel tabs</label>\n' in page or "Parallel tabs</label></div>" in page or "Parallel tabs</label>" in page
 
 
 def test_saving_the_page_unchanged_writes_nothing(sclient):
     before = sclient.ctx.paths.profile.read_text()
     r = sclient.post("/settings", data=as_data(form_of(sclient.get("/settings").text)))
-    assert "Nothing changed." in r.text
+    assert "Nothing changed." in r.text, re.search(r'class="flash">([^<]*)', r.text)
     assert sclient.ctx.paths.profile.read_text() == before
     assert not list(sclient.ctx.paths.root.glob("profile.yaml.*.bak"))
 
 
 def test_changes_are_saved_backed_up_and_used_at_once(sclient):
     form = form_of(sclient.get("/settings").text)
-    form = with_value(form, "f:fit.cutoff", "72")
+    form = with_value(form, "f:fit.cutoff", "70")
     form = with_value(form, "f:work.relocate", "true")
     form = with_value(form, "f:filters.ats_allowed", ["greenhouse", "workday"])
-    form = with_value(form, "f:filters.roles", "backend\r\nml-ai\r\n")
+    form = with_value(form, "f:filters.roles", ["ml-ai", "backend"])
     form = with_value(form, "f:limits.company_max", "3")
     r = sclient.post("/settings", data=as_data(form))
     assert "Saved 5 setting(s); the next batch uses them." in r.text
     saved = read_yaml(sclient.ctx.paths.profile)
-    assert saved["fit"]["cutoff"] == 72 and saved["work"]["relocate"] is True
+    assert saved["fit"]["cutoff"] == 70 and saved["work"]["relocate"] is True
     assert saved["filters"]["ats_allowed"] == ["greenhouse", "workday"]
-    assert saved["filters"]["roles"] == ["backend", "ml-ai"]
+    assert saved["filters"]["roles"] == ["ml-ai", "backend"]          # in the page's order
     assert saved["limits"] == {"per_company_per_run": None, "company_max": 3}   # what was there is kept
     assert "browser" in saved and "windows" not in saved["browser"]
     assert len(list(sclient.ctx.paths.root.glob("profile.yaml.*.bak"))) == 1
-    assert sclient.ctx.profile.fit.cutoff == 72                                 # reloaded
+    assert sclient.ctx.profile.fit.cutoff == 70                                 # reloaded
     page = sclient.get("/settings").text
-    assert 'name="f:fit.cutoff" value="72"' in page
+    assert '<option value="70" selected>70</option>' in page
     assert not re.search(r'Cutoff</label> <span class="def">default</span>', page)
 
 
 def test_bad_values_are_not_saved(sclient):
     before = sclient.ctx.paths.profile.read_text()
     form = form_of(sclient.get("/settings").text)
-    r = sclient.post("/settings", data=as_data(with_value(form, "f:fit.cutoff", "abc")))
-    assert "Cutoff: a whole number, please." in r.text
     r = sclient.post("/settings", data=as_data(with_value(form, "f:fit.cutoff", "150")))
-    assert "Not saved: fit.cutoff:" in r.text
+    assert "Cutoff: choose one of the options." in r.text
+    r = sclient.post("/settings", data=as_data(with_value(form, "f:browser.page_timeout_s", "abc")))
+    assert "Page timeout (seconds): a number, please." in r.text
+    r = sclient.post("/settings", data=as_data(with_value(form, "f:mail.wait_s", "5")))
+    assert "Not saved: mail.wait_s:" in r.text
     r = sclient.post("/settings", data=as_data(with_value(form, "f:schedule.times", "8am")))
     assert "Not saved: schedule" in r.text
     assert sclient.ctx.paths.profile.read_text() == before
@@ -120,8 +126,15 @@ def test_every_editable_field_round_trips(profile_dir):
         for row in sec["rows"]:
             if row["kind"] == "readonly":
                 continue
-            raw = row["value"] if row["kind"] == "multi" else row["text"]
-            assert _parse(row, raw) == row["value"], row["path"]
+            raw = row["value"] if row["kind"] in ("multi", "times") else row["text"]
+            if row["kind"] == "multi":
+                raw = [v if isinstance(v, str) else str(v) for v in raw]
+            got = _parse(row, raw)
+            if row["kind"] == "multi":
+                got, want = sorted(map(str, got)), sorted(map(str, row["value"]))
+            else:
+                want = row["value"]
+            assert got == want, row["path"]
 
 
 def test_field_kinds():
