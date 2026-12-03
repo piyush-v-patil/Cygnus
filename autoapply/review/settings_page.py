@@ -24,7 +24,8 @@ from ..config import Profile, read_yaml
 SECTIONS: dict[str, tuple[str, str]] = {
     "filters": ("What to apply to", "Which postings are looked at, before any Claude call."),
     "fit": ("Fit score", "Claude scores each posting 0-100 against your resume."),
-    "limits": ("Company limits", "How much of a run, and of a month, one company may take."),
+    "limits": ("Run & company limits", "How far a batch looks for jobs that pass, and how much of a run, "
+                                       "and of a month, one company may take."),
     "work": ("Work-preference answers", "Standing answers to work-preference questions on forms. "
                                         "“Ask me” sends the question to Needs input."),
     "browser": ("Browser", "The tool's browser and how long a form may take."),
@@ -77,6 +78,8 @@ def _options() -> dict[str, dict]:
         "limits.per_company_per_run": {None: "No limit", **n([1, 2, 3, 5])},
         "limits.company_max": {None: "Off", **n([1, 2, 3, 4, 5, 10])},
         "limits.company_days": {d: f"{d} days" for d in (7, 14, 30, 60, 90)},
+        "limits.look_further": {1: "No: only the number asked", 2: "Up to 2× as many", 3: "Up to 3× as many",
+                                5: "Up to 5× as many"},
         "browser.simplify_consent": {"essentials": "Essentials only", "accept": "Accept"},
         "browser.keep_tabs_max": n([0, 5, 10, 15, 20, 30, 45, 60]),
         "llm.score_model": n(KNOWN_PRICES),
@@ -107,6 +110,8 @@ HELP: dict[str, str] = {
     "limits.per_company_per_run": "Postings filled per company in one run.",
     "limits.company_max": "Pause a company after this many applications sent within the days below.",
     "limits.company_days": "The window for the limit above, in days.",
+    "limits.look_further": ("When fewer than the number you asked for pass (below the cutoff, removed, "
+                            "blockers), score more jobs until that many can be filled. More Claude calls."),
     "work.relocate": "“Are you willing to relocate?”",
     "work.anywhere_in_us": "“Are you open to any of our US locations?”",
     "work.onsite": "“Are you able to work on-site / in office 5 days a week?”",
@@ -195,7 +200,7 @@ def _small_range(info) -> tuple[int, int] | None:
 
 LABELS = {"ats_allowed": "Job sites", "per_company_cap": "Most ever per company",
           "per_company_per_run": "Per company, per run", "company_max": "Pause a company after",
-          "company_days": "Within", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once", "parallel_fill": "Fill all at once",
+          "company_days": "Within", "look_further": "Look further when few pass", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once", "parallel_fill": "Fill all at once",
           "parallel_calls": "Scoring calls at once", "only_resume_employers": "Only resume employers",
           "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff",
           "daily_goal": "Daily goal", "prefill_at": "Start the next batch", "notify_ready_at": "Tell me"}

@@ -59,7 +59,8 @@ def test_fill_next_runs_batches_with_one_health_check(bclient):
     r = bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"}, follow_redirects=False)
     assert r.status_code == 303 and "Filling+the+next+7" in r.headers["location"].replace("%20", "+")
     b = wait_done(bclient)
-    assert b["note"] == "Batch done: filled 3 (2 ready, 1 need your answers, 0 stuck)."
+    assert b["note"] == ("Batch done: filled 3 of 7 (2 ready, 1 need your answers, 0 stuck). "
+                         "No more postings were waiting to be filled.")
     bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"}, follow_redirects=False)
     wait_done(bclient)
     assert bclient.calls["runs"] == [7, 7]
@@ -408,5 +409,21 @@ def test_the_idle_page_check_starts_the_next_batch(bclient):
     bclient.sess.auto_armed = True                  # e.g. a Fill again ended after you emptied the queue
     assert bclient.get("/batch").json()["filling"] is False          # the batch-row poll changes nothing
     assert bclient.get("/batch?idle=1").json()["filling"] is True
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [bclient.sess.batch_size]
+
+
+def test_a_form_waiting_for_its_emailed_code_holds_the_next_batch(bclient, monkeypatch):
+    from autoapply.ledger import STUCK
+    led = bclient.ctx.ledger
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    led.upsert_application("greenhouse:a:1", lane=STUCK)
+    led.set_state("greenhouse:a:1", STUCK, "email_code: a code was sent to jane@example.com")
+    monkeypatch.setattr(bclient.ctx, "has_live_tab", lambda k: k == "greenhouse:a:1")
+    bclient.sess.auto_armed = True
+    assert "once the 1 card(s)" in bclient.get("/lane/stuck").text
+    assert bclient.calls["runs"] == []                   # the code goes in first
+    monkeypatch.setattr(bclient.ctx, "has_live_tab", lambda k: False)   # its form is gone: Stuck as any
+    bclient.get("/lane/stuck")
     wait_done(bclient)
     assert bclient.calls["runs"] == [bclient.sess.batch_size]

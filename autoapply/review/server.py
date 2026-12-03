@@ -10,6 +10,7 @@ import contextlib
 import contextvars
 import logging
 import secrets
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -912,7 +913,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                     asyncio.run_coroutine_threadsafe(fill_many(ctx_, keys, stats, session=bs), loop).result()
 
                 counts = await asyncio.to_thread(run_pipeline, ctx, n, False, fill_in_this_session)
-            sess.batch_note = batch_note(counts)
+            sess.batch_note = batch_note(counts, n)
             sess.empty_batches = 0 if batch_filled(counts) else sess.empty_batches + 1
             if sess.empty_batches >= EMPTY_BATCHES_MAX:
                 sess.batch_note += f" {EMPTY_BATCHES_MAX} batches in a row filled nothing."
@@ -1041,13 +1042,19 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return msg.strip() or "Nothing to fill again."
 
     def left_to_review() -> int:
-        """Cards that hold up the next batch: Ready and Needs input. Stuck does not count, nor a
-        Ready card of a paused company (Approve all leaves it; it waits for the pause)."""
+        """Cards that hold up the next batch: Ready and Needs input, and a form open in the tool's
+        browser waiting for the one-time code from your email (the code expires; a batch would
+        keep the browser busy). Other Stuck cards do not count, nor a Ready card of a paused
+        company (Approve all leaves it; it waits for the pause)."""
         from ..companies import paused_in, pauses
         active = pauses(ctx)
         ready = [a for a in ctx.ledger.applications_in_lane(READY)
                  if not (active and paused_in(active, (ctx.ledger.get(a["posting_key"]) or {}).get("company")))]
-        return len(ready) + len(ctx.ledger.applications_in_lane(NEEDS_INPUT))
+        def code_wait(key: str) -> bool:
+            row = ctx.ledger.get(key)
+            return row is not None and str(row.reason or "").startswith("email_code") and ctx.has_live_tab(key)
+        codes = [a for a in ctx.ledger.applications_in_lane(STUCK) if code_wait(a["posting_key"])]
+        return len(ready) + len(ctx.ledger.applications_in_lane(NEEDS_INPUT)) + len(codes)
 
     def auto_status() -> str:
         """What starts the next batch, in a few words for the batch row."""
@@ -1306,26 +1313,59 @@ def remember_health(ctx, rep) -> None:
                                   for c in rep.checks]}
 
 
-def batch_note(counts: dict) -> str:
-    """One line on what a batch did."""
+SKIP_WORDS = {"low_fit": "below your fit cutoff", "role": "outside your roles",
+              "us_person_required": "need US citizenship or a clearance",
+              "us_person_company": "at US-person-only employers", "no_sponsorship": "no visa sponsorship",
+              "no_h1b_record": "employer with no H-1B record", "yoe": "need more years of experience",
+              "blocker_other": "other blockers in the description"}
+
+
+def why_fewer(counts: dict) -> str:
+    """Where the postings of a batch went that were not filled, e.g. "5 below your fit cutoff,
+    1 removed job"."""
+    parts: Counter = Counter()
+    parts["below your fit cutoff"] += counts.get("held", 0)
+    for reason, n in (counts.get("skipped_by_reason") or {}).items():
+        word = SKIP_WORDS.get(reason) or ("could not be read" if reason.startswith("failed_") else
+                                          reason.replace("_", " "))
+        parts[word] += n
+    parts["removed job(s)"] += counts.get("closed", 0)
+    parts["over the per-company limit for one batch"] += counts.get("company_run_cap", 0)
+    parts["company at its limit"] += counts.get("company_limit", 0)
+    parts["waiting on a paused company"] += counts.get("company_paused", 0)
+    parts["outside your filters now"] += counts.get("not_targeted", 0)
+    return ", ".join(f"{n} {word}" for word, n in parts.most_common() if n)
+
+
+def batch_note(counts: dict, asked: int | None = None) -> str:
+    """One line on what a batch did; with `asked` (the number you typed), why fewer were filled."""
     filled = batch_filled(counts)
     if counts.get("stopped"):
         return f"The batch stopped: {counts['stopped']}"
-    if not filled and counts.get("closed"):
+    why = why_fewer(counts)
+    capped = (" Cygnus looked at as many as Settings → Run & company limits → Look further when few pass allows."
+              if counts.get("look_capped") else "")
+    if not filled and counts.get("closed") and not counts.get("scored"):
         return (f"Nothing filled in this batch: {counts['closed']} job(s) had been removed from the board "
                 "and were skipped. The next batch takes the next ones.")
     if not filled:
+        if why and counts.get("scored"):
+            return f"Nothing filled in this batch: {why}.{capped} Fill next looks at the next ones."
         if counts.get("scored"):
             return (f"Nothing filled in this batch: none of the {counts['scored']} posting(s) scored passed "
                     "your fit cutoff (or your company limits). Fill next looks at the next ones.")
         return "Nothing left to fill: every posting that fits is already filled, sent or skipped."
     parts = [f"{counts.get(READY, 0)} ready", f"{counts.get(NEEDS_INPUT, 0)} need your answers",
              f"{counts.get(STUCK, 0)} stuck"]
-    gone = f" {counts['closed']} removed job(s) skipped." if counts.get("closed") else ""
+    if asked and filled < asked:
+        rest = f" The rest: {why}." if why else " No more postings were waiting to be filled."
+        head = f"filled {filled} of {asked} ({', '.join(parts)}).{rest}{capped}"
+    else:
+        gone = f" {counts['closed']} removed job(s) skipped." if counts.get("closed") else ""
+        head = f"filled {filled} ({', '.join(parts)}).{gone}"
     if counts.get("stopped_by_you"):
-        return (f"Stopped: filled {filled} ({', '.join(parts)}).{gone} {counts['stopped_by_you']} not started; "
-                "Fill next takes them.")
-    return f"Batch done: filled {filled} ({', '.join(parts)}).{gone}"
+        return f"Stopped: {head} {counts['stopped_by_you']} not started; Fill next takes them."
+    return f"Batch done: {head}"
 
 
 def session_cost(ctx, sess: Session) -> str:
@@ -1383,7 +1423,7 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             from ..cli import _summary
             from ..pipeline import time_line
             print(_summary(counts))
-            sess.batch_note = batch_note(counts)
+            sess.batch_note = batch_note(counts, limit)
             if counts.get("stopped") or not batch_moved(counts):
                 sess.auto_armed, sess.auto_blocked = False, True   # nothing came of it: no automatic next batch
             if counts.get("timing"):
