@@ -115,7 +115,9 @@ HELP: dict[str, str] = {
     "work.relocation_assistance": "“Will you need relocation assistance?”",
     "work.only_resume_employers": "Every employer you have had is on your resume, so “Have you worked for "
                                   "<company>?” is No when the resume does not name it.",
-    "browser.parallel_tabs": "Forms open at once. Simplify fills the front one; Claude works on the others.",
+    "browser.parallel_tabs": "Forms open at once. With Fill all at once, Simplify fills them all together.",
+    "browser.parallel_fill": "Simplify fills every open form at once, not one at a time in front. The tool's copy of "
+                             "Simplify is changed so it keeps filling in background tabs; off restores it.",
     "browser.executable_path": "Use another Chromium instead of Playwright's. Usually empty.",
     "browser.simplify_consent": "How Simplify's “Before you autofill” card is answered on each browser start.",
     "browser.autofill_timeout_s": "Seconds Simplify gets to fill a form.",
@@ -193,7 +195,7 @@ def _small_range(info) -> tuple[int, int] | None:
 
 LABELS = {"ats_allowed": "Job sites", "per_company_cap": "Most ever per company",
           "per_company_per_run": "Per company, per run", "company_max": "Pause a company after",
-          "company_days": "Within", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once",
+          "company_days": "Within", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once", "parallel_fill": "Fill all at once",
           "parallel_calls": "Scoring calls at once", "only_resume_employers": "Only resume employers",
           "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff",
           "daily_goal": "Daily goal", "prefill_at": "Start the next batch", "notify_ready_at": "Tell me"}

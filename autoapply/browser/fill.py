@@ -250,11 +250,16 @@ _simplify_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.L
 
 
 def simplify_turn() -> asyncio.Lock:
-    """One form at a time gets Simplify. Simplify pauses its filling while its tab is
-    hidden (`document.visibilityState`, VERIFIED in the 3.1.10 and 3.1.11 content
-    scripts), and only the front tab of the window is visible, so each form takes its turn
-    in front."""
+    """One form at a time gets Simplify, when forms take turns (see parallel). Simplify
+    pauses its filling while its tab is hidden (`document.visibilityState`, VERIFIED in the
+    3.1.10 and 3.1.11 content scripts), so each form takes its turn in front."""
     return _simplify_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
+def parallel(ctx) -> bool:
+    """Every open form gets Simplify at once: the tool's copy of the extension had its
+    hidden-tab pause switched off when the browser started (launch.set_parallel)."""
+    return bool(getattr(ctx, "simplify_parallel", False))
 
 
 # the running form's time book: waiting for another form's turn does not count against its limit
@@ -262,8 +267,12 @@ _turn_track: contextvars.ContextVar[dict | None] = contextvars.ContextVar("turn_
 
 
 @contextlib.asynccontextmanager
-async def my_turn(note: str):
-    """Hold Simplify's turn; the wait for it is booked as waiting, not as filling."""
+async def my_turn(note: str, ctx=None):
+    """Hold Simplify's turn; the wait for it is booked as waiting, not as filling.
+    Nothing to wait for when forms fill at once."""
+    if parallel(ctx):
+        yield
+        return
     turn = simplify_turn()
     if turn.locked():
         log.info(note)
@@ -315,11 +324,12 @@ async def open_workday(ctx, page, posting_key: str) -> None:
 
 
 async def run_simplify(ctx, page, hints: dict) -> None:
-    async with my_turn("    waiting for Simplify (one form at a time)"):
-        try:
-            await page.bring_to_front()
-        except Exception:  # noqa: BLE001 - a tab that cannot come forward still gets its try
-            log.debug("could not bring the tab to the front")
+    async with my_turn("    waiting for Simplify (one form at a time)", ctx):
+        if not parallel(ctx):
+            try:
+                await page.bring_to_front()
+            except Exception:  # noqa: BLE001 - a tab that cannot come forward still gets its try
+                log.debug("could not bring the tab to the front")
         await stop_if_applied(page)
         mock = getattr(ctx, "simplify_mock", None)
         try:
@@ -722,7 +732,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             # one in-flight form per company (§8.1); asyncio is single-threaded,
             # so nothing can slip in between this check and busy.add()
             # one company at a time, and one Workday application at a time (it needs the front)
-            wd_busy = any(b.startswith("workday:") for b in busy_keys)
+            wd_busy = not parallel(ctx) and any(b.startswith("workday:") for b in busy_keys)
             key = next((k for k in pending if company(k) not in busy
                         and not (wd_busy and k.startswith("workday:"))), None)
             if key is None:

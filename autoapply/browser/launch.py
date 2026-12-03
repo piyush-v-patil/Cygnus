@@ -33,6 +33,24 @@ async def settle_extension(context, consent: str) -> None:
             await p.close()
 
 
+def set_parallel(ctx) -> str:
+    """Before the browser starts: patch Simplify's hidden-tab pause in the tool's copy of the
+    extension (or restore it when browser.parallel_fill is off) and record whether forms fill
+    at once (ctx.simplify_parallel). Returns the patch state."""
+    from .simplify import patch_hidden_pause
+    want = ctx.profile.browser.parallel_fill
+    state = patch_hidden_pause(ctx.paths.extension, on=want)
+    ctx.simplify_parallel = want and state == "patched"
+    ctx.simplify_patch = state
+    if want and state != "patched":
+        log.warning("Simplify's background-tab pause could not be switched off (%s): forms take turns in front "
+                    "this run, as before. A new Simplify version may need browser/simplify.py HIDDEN_CHECK updated.",
+                    state.replace("_", " "))
+    elif want:
+        log.debug("Simplify fills every open form at once")
+    return state
+
+
 class BrowserSession:
     """`async with BrowserSession(ctx) as bs:` -> bs.context (a BrowserContext).
 
@@ -57,6 +75,7 @@ class BrowserSession:
         if self.use_extension:
             ext = str(self.ctx.paths.extension)
             args += [f"--disable-extensions-except={ext}", f"--load-extension={ext}"]
+            set_parallel(self.ctx)
         self.pw = await async_playwright().start()
         kw = dict(headless=self.headless, args=args, no_viewport=True, accept_downloads=True,
                   ignore_default_args=["--disable-extensions"] if self.use_extension else None)

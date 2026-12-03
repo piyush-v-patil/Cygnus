@@ -140,6 +140,138 @@ async def signup_credentials(context) -> dict | None:
     return v if v.get("email") and v.get("password") else None
 
 
+# ------------------------------------------------------------ parallel fill --
+# Simplify pauses its fill while its tab is hidden: before each field its fill scheduler waits
+# for the tab to show again. VERIFIED 2026-12-03 in the 3.1.10 content script: one helper,
+# `Nt=()=>"undefined"!=typeof document&&"hidden"===document.visibilityState`, used by the
+# scheduler (and once for the panel's look). Cygnus's own copy of the extension has the
+# helper answer "never hidden", so several forms fill at once instead of taking turns in
+# front. The minified name changes between versions, hence the pattern.
+HIDDEN_CHECK = re.compile(r'([A-Za-z_$][\w$]*)=\(\)=>"undefined"!=typeof document&&"hidden"===document\.visibilityState')
+PATCH_MARK = "/*cygnus:never-hidden*/"
+PATCHED_CHECK = re.compile(r'([A-Za-z_$][\w$]*)=\(\)=>!1' + re.escape(PATCH_MARK))
+MAIN_SCRIPT = "contentScriptMain.js"
+
+
+def patch_hidden_pause(ext_dir: Path, on: bool = True) -> str:
+    """Patch (on) or restore (off) Simplify's hidden-tab pause in the tool's extension copy.
+
+    Returns "patched" (now or before), "off" (the original is in place), "not_found" (this
+    Simplify version does not have the one helper: forms keep taking turns), or "unwritable".
+    Run before the browser starts: Chromium reads the file when it loads the extension."""
+    f = Path(ext_dir) / MAIN_SCRIPT
+    try:
+        s = f.read_text(encoding="utf-8")
+    except OSError:
+        return "unwritable"
+    orig, done = HIDDEN_CHECK.findall(s), PATCHED_CHECK.findall(s)
+    if on:
+        if len(done) == 1 and not orig:
+            return "patched"
+        if len(orig) != 1 or done:
+            return "not_found"
+        new = HIDDEN_CHECK.sub(lambda m: f"{m.group(1)}=()=>!1{PATCH_MARK}", s)
+        result = "patched"
+    else:
+        if not done:
+            return "off"
+        new = PATCHED_CHECK.sub(lambda m: f'{m.group(1)}=()=>"undefined"!=typeof document&&'
+                                          f'"hidden"===document.visibilityState', s)
+        result = "off"
+    tmp = f.with_name(f.name + ".cygnus-tmp")
+    try:
+        tmp.write_text(new, encoding="utf-8")
+        tmp.replace(f)
+    except OSError as e:
+        log.warning("could not change %s (%s): forms take turns in front", f, e)
+        tmp.unlink(missing_ok=True)
+        return "unwritable"
+    return result
+
+
+def hidden_pause_state(ext_dir: Path) -> str:
+    """"patched" | "original" | "unknown" (this version has no recognised helper) | "missing"."""
+    try:
+        s = (Path(ext_dir) / MAIN_SCRIPT).read_text(encoding="utf-8")
+    except OSError:
+        return "missing"
+    if len(PATCHED_CHECK.findall(s)) == 1:
+        return "patched"
+    return "original" if len(HIDDEN_CHECK.findall(s)) == 1 else "unknown"
+
+
+def _worker(context):
+    return next((w for w in context.service_workers if w.url.startswith("chrome-extension://")), None)
+
+
+# ---------------------------------------------------- start a fill by message --
+# Simplify's background sends its content script {action: "triggerFill"} for the Alt+Shift+F
+# shortcut; the content script starts the same fill the panel button does and answers true,
+# or false while its profile is not loaded yet. VERIFIED 2026-12-03 against 3.1.10. Sent from
+# the service worker to the tab with this URL (top frame only). Needs no panel, no click.
+_TRIGGER_JS = """async (url) => {
+  const tabs = (await chrome.tabs.query({})).filter(t => t.url === url);
+  if (tabs.length !== 1) return tabs.length ? 'ambiguous' : 'no_tab';
+  try {
+    return (await chrome.tabs.sendMessage(tabs[0].id, {action: 'triggerFill'}, {frameId: 0})) === true
+      ? 'started' : 'not_ready';
+  } catch (e) { return 'not_ready'; }
+}"""
+
+
+async def trigger_fill(page) -> str:
+    """'started' | 'not_ready' (try again soon) | 'unavailable' (click the button instead)."""
+    sw = _worker(page.context)
+    if sw is None:
+        return "unavailable"
+    try:
+        r = await sw.evaluate(_TRIGGER_JS, page.url)
+    except Exception as e:  # noqa: BLE001 - the worker can be restarting
+        log.debug("triggerFill: %s", e)
+        return "not_ready"
+    return r if r in ("started", "not_ready") else "unavailable"
+
+
+# ------------------------------------------------- Simplify's own saved data --
+# Asked from a page of the extension (the service worker cannot message itself), with the
+# messages Simplify's own panel uses. VERIFIED 2026-12-03 against 3.1.10:
+#   getSavedAnswers {params: {limit, cursor}} -> {items: [{question_title, question_type,
+#     answer (text or list), answer_choices, archived, ...}]} or {error}
+#   getLinkedCandidate -> {linkedCandidate: {first_name, email, work_auth_us, sponsorship, ...}
+#     or null, linkedCandidateStatus}
+_ASK_JS = "m => chrome.runtime.sendMessage(m)"
+
+
+async def saved_data(context, max_pages: int = 20) -> dict:
+    """{"answers": [...], "candidate": {...} | None, "error": str | None} from Simplify."""
+    sw = _worker(context)
+    if sw is None:
+        return {"answers": [], "candidate": None, "error": "the Simplify extension is not loaded"}
+    ext_id = sw.url.split("/")[2]
+    page = await context.new_page()
+    out = {"answers": [], "candidate": None, "error": None}
+    try:
+        await page.goto(f"chrome-extension://{ext_id}/manifest.json")
+        cursor, seen = None, set()
+        for _ in range(max_pages):
+            params = {"limit": 50, **({"cursor": cursor} if cursor else {})}
+            r = await page.evaluate(_ASK_JS, {"method": "getSavedAnswers", "params": params})
+            if not isinstance(r, dict) or r.get("error"):
+                out["error"] = (r or {}).get("error") if isinstance(r, dict) else "Simplify did not answer"
+                break
+            out["answers"] += [a for a in r.get("items") or [] if isinstance(a, dict)]
+            cursor = r.get("next_cursor") or r.get("nextCursor") or r.get("cursor")
+            if not cursor or cursor in seen or not r.get("items"):
+                break
+            seen.add(cursor)
+        c = await page.evaluate(_ASK_JS, {"method": "getLinkedCandidate"})
+        if isinstance(c, dict) and isinstance(c.get("linkedCandidate"), dict):
+            out["candidate"] = c["linkedCandidate"]
+    finally:
+        await page.close()
+    return out
+
+
 class SimplifyError(Exception):
     """Autofill could not run. `kind` is a short code for the Stuck reason."""
 
@@ -265,6 +397,11 @@ async def autofill(page, hints: dict, timeout_s: float = 45, require_fill: bool 
     """
     state = await panel_state(page, timeout_s=min(20, timeout_s))
     if state == "missing":
+        # no panel (hidden on this site, or slow to draw): the message can still start a fill
+        start = await read_values(page, hints)
+        if await _start_by_message(page, timeout_s=5.0) and \
+                await _wait_started(page, hints, start, timeout_s=START_TIMEOUT_S):
+            return await _finish(page, hints, start, timeout_s, require_fill)
         raise SimplifyError("simplify_missing", "Simplify widget did not appear on the form")
     if state == "logged_out":
         raise SimplifyError("simplify_logged_out", "Simplify is logged out in the tool's browser")
@@ -278,18 +415,53 @@ async def autofill(page, hints: dict, timeout_s: float = 45, require_fill: bool 
         # Simplify can autofill on page load by itself; one more click is harmless
         log.debug("Simplify already filled %d fields on load", len(_filled(start)))
     for attempt in range(3):
-        # the button stays disabled while Simplify fetches the profile; a click on a
-        # disabled button does nothing, so wait for it to become clickable first
-        if not await _wait_enabled(page, timeout_s=min(30.0, timeout_s)):
-            raise SimplifyError("simplify_not_ready",
-                                "Simplify's Autofill button stayed disabled (its profile did not load)")
-        try:
-            await page.locator(FILL_BUTTON).first.evaluate("el => el.click()")   # works while collapsed too
-        except Exception as e:  # noqa: BLE001
-            raise SimplifyError("simplify_click_failed", f"could not click Simplify autofill: {e}") from e
+        # first Simplify's own "start filling" message (as its Alt+Shift+F does); the button
+        # when the message cannot be delivered (older/newer Simplify, two tabs on one URL)
+        if not await _start_by_message(page, timeout_s=min(30.0, timeout_s)):
+            # the button stays disabled while Simplify fetches the profile; a click on a
+            # disabled button does nothing, so wait for it to become clickable first
+            if not await _wait_enabled(page, timeout_s=min(30.0, timeout_s)):
+                raise SimplifyError("simplify_not_ready",
+                                    "Simplify's Autofill button stayed disabled (its profile did not load)")
+            try:
+                await page.locator(FILL_BUTTON).first.evaluate("el => el.click()")   # works while collapsed too
+            except Exception as e:  # noqa: BLE001
+                raise SimplifyError("simplify_click_failed", f"could not click Simplify autofill: {e}") from e
         if await _wait_started(page, hints, start, timeout_s=START_TIMEOUT_S):
             break
-        log.info("  Simplify did not start filling; clicking Autofill again (%d of 3)", attempt + 2)
+        log.info("  Simplify did not start filling; asking again (%d of 3)", attempt + 2)
+    return await _finish(page, hints, start, timeout_s, require_fill)
+
+
+async def _start_by_message(page, timeout_s: float) -> bool:
+    """Start Simplify's fill with its triggerFill message. True once it says it started;
+    False when the button should be used (no worker, ambiguous tab, or still not ready
+    after a few tries while the button is already clickable, or at the deadline)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    tries = 0
+    while True:
+        r = await trigger_fill(page)
+        if r == "started":
+            log.debug("Simplify started by message")
+            return True
+        tries += 1
+        if r == "unavailable" or loop.time() >= deadline:
+            return False
+        if tries >= 4 and await _button_enabled(page):
+            return False             # ready by the button's account, yet the message is not taken
+        await asyncio.sleep(0.5)
+
+
+async def _button_enabled(page) -> bool:
+    btn = page.locator(FILL_BUTTON)
+    try:
+        return bool(await btn.count()) and not await btn.first.is_disabled(timeout=1000)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _finish(page, hints: dict, start: dict[str, str], timeout_s: float, require_fill: bool) -> dict[str, str]:
     after = await _wait_done(page, hints, timeout_s)
     if require_fill and not (_filled(after) - _filled(start)) and len(_filled(start)) < 2:
         raise SimplifyError("simplify_did_not_fill", "Simplify's autofill filled no field on this form")

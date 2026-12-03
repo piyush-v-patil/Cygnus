@@ -43,6 +43,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | Answer only what a new version added | `autoapply setup new` |
 | Relocation / on-site / hybrid / remote / past-employer answers | `autoapply setup work` |
 | Faster runs (forms open at once, Claude calls at once) | `autoapply setup speed` |
+| Simplify one form at a time again (instead of all at once) | **Settings → Fill all at once** off |
 | Change the fit cutoff | `autoapply setup fit` (or `autoapply calibrate` to tune it on ~40 jobs) |
 | Redo everything | `autoapply setup` |
 
@@ -53,6 +54,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | See, change or delete saved answers | **Answers** in the app |
 | See saved answers | `autoapply answers list` |
 | Edit saved answers in Notepad | `autoapply answers edit` |
+| Bring in the answers saved in Simplify (and check its visa answers) | **Answers → Import from Simplify** in the app, or `autoapply answers import-simplify` |
 
 ## When something is stuck
 

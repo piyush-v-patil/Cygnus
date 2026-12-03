@@ -4,6 +4,11 @@ with these on every form; one worded a little differently comes pre-filled for y
 <code>{{answers_path}}</code>.</p>
 {% if unreadable %}<div class="note warn">{{unreadable}} entr{{'y' if unreadable == 1 else 'ies'}} in answers.yaml could not be read
 (probably a hand edit) and {{'is' if unreadable == 1 else 'are'}} not used. They are kept in the file as written; fix them there.</div>{% endif %}
+<form method="post" action="/answers/import-simplify" class="actions" style="margin:0 0 14px"
+      onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Reading Simplify\u2026'">
+  <input type="hidden" name="csrf" value="{{csrf}}">
+  <button title="Adds the answers you saved in Simplify that Cygnus does not have yet, and checks Simplify's work authorization and sponsorship answers against yours">Import from Simplify</button>
+  <span class="meta">Your answers here are kept; visa and self-ID questions stay with your profile.</span></form>
 {% if items %}
 <div class="toolbar"><input type="text" id="ans-filter" value="{{q}}" placeholder="Filter questions and answers" aria-label="Filter answers" style="max-width:360px">
   <span class="meta">{{items|length}} answer{{'s' if items|length != 1}}</span></div>
@@ -13,7 +18,7 @@ with these on every form; one worded a little differently comes pre-filled for y
     <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="question" value="{{a.question}}">
     <input type="hidden" name="kind" value="{{a.kind}}"><input type="hidden" name="q" class="keep-q" value="{{q}}">
     <label class="ans-q" for="{{aid}}">{{a.original}}</label>
-    <div class="meta"><span class="flag">{{kinds.get(a.kind, a.kind)}}</span> · added {{a.added}}{% if a.source == 'wizard' %} · from setup{% endif %}</div>
+    <div class="meta"><span class="flag">{{kinds.get(a.kind, a.kind)}}</span> · added {{a.added}}{% if a.source == 'wizard' %} · from setup{% elif a.source == 'simplify' %} · from Simplify{% endif %}</div>
     <div class="ans-row">
     {% if a.kind == 'yes_no' and a.answer in ('Yes', 'No') %}
       <div class="seg" id="{{aid}}" role="radiogroup" aria-label="Answer">
