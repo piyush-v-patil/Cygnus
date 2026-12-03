@@ -146,9 +146,14 @@ class BrowserCfg(_Strict):
     keep_tabs_max: int = Field(15, ge=0, le=60)
     tab_max_age_min: float = 240
     page_timeout_s: float = 45
-    # browser windows, each with its own Simplify turn (Simplify only works in a window's
-    # front tab): 2-3 fill forms truly at once. 1 = one window, one form at a time in front
-    windows: int = Field(1, ge=1, le=4)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_windows(cls, d):
+        # browser.windows is gone (the tool always uses one window); older profiles may still have it
+        if isinstance(d, dict) and "windows" in d:
+            d = {k: v for k, v in d.items() if k != "windows"}
+        return d
 
     @field_validator("headless")
     @classmethod

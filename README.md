@@ -271,10 +271,7 @@ Several forms are filled in parallel (`browser.parallel_tabs`), but Simplify wor
 Two settings decide how much happens at once. Neither changes what goes into a form. `autoapply setup speed` asks for both.
 
 - **Scoring and fetching.** Job pages are fetched 6 at a time, and Claude scores `llm.parallel_calls` postings at a time (default 4; 1 = one at a time). The results and decisions are the same as one at a time.
-- **Browser windows** (`browser.windows`, default 1). Simplify only works in the front tab of a window: it pauses whenever its tab is hidden. One window therefore means one form in Simplify's hands at a time, and one Workday application, which keeps the front for its whole walk. With `windows: 2` or `3`, each window has its own front, so that many forms (and Workday walks) fill truly at once.
-  - Keep the windows open. Moving them, or letting other windows cover them, is fine; minimising them is not.
-  - `browser.parallel_tabs` is the total number of forms open at once across all windows, so keep it at least as high as `windows`.
-  - **Safety net.** If Simplify can't work in a second window (minimised, or your PC reports it hidden), that form isn't marked Stuck. It goes back in the queue for the first window, the rest of the run uses one window, and you get one warning. If you see that warning often, set `windows: 1`.
+- **Forms open at once** (`browser.parallel_tabs`, default 3). The tool uses one browser window. Simplify only works in the front tab (it pauses whenever its tab is hidden), so it fills one form at a time while Claude works on the others, and one Workday application runs at a time because it keeps the front for its whole walk. Keep the window open; moving it or covering it is fine, minimising it is not. An old `browser.windows` line in `profile.yaml` is ignored.
 
 ### US-person-only employers
 

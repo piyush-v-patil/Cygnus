@@ -72,7 +72,13 @@ def test_cli_setup_with_parts(profile_dir, monkeypatch, capsys):
     assert load_profile(profile_dir).limits.company_max is None
 
 
-def test_setup_speed_sets_windows_tabs_and_calls(profile_dir):
-    assert run_sections(profile_dir, ["speed"], script("3", "2", "6")[0]) == 0
+def test_setup_speed_sets_tabs_and_calls(profile_dir):
+    assert run_sections(profile_dir, ["speed"], script("2", "6")[0]) == 0
     b, l = load_profile(profile_dir).browser, load_profile(profile_dir).llm
-    assert (b.windows, b.parallel_tabs, l.parallel_calls) == (3, 3, 6)   # tabs never fewer than windows
+    assert (b.parallel_tabs, l.parallel_calls) == (2, 6)
+
+
+def test_an_old_browser_windows_setting_is_ignored():
+    from autoapply.config import BrowserCfg
+    b = BrowserCfg.model_validate({"windows": 2, "parallel_tabs": 4})
+    assert b.parallel_tabs == 4 and not hasattr(b, "windows")

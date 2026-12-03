@@ -31,7 +31,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | Change just one part of setup | `autoapply setup <part>`: `work`, `limits`, `speed`, `mail`, `discord`, `schedule`, `fit`, `workday`, `preferences`, `sources`, `resumes`, `simplify` |
 | Answer only what a new version added | `autoapply setup new` |
 | Relocation / on-site / hybrid / remote / past-employer answers | `autoapply setup work` |
-| Faster runs (browser windows, Claude calls at once) | `autoapply setup speed` |
+| Faster runs (forms open at once, Claude calls at once) | `autoapply setup speed` |
 | Change the fit cutoff | `autoapply setup fit` (or `autoapply calibrate` to tune it on ~40 jobs) |
 | Redo everything | `autoapply setup` |
 
