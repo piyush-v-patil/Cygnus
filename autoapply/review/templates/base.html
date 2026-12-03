@@ -289,7 +289,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 </div>
 <label class="switch" id="keepsw" title="On: once you have reviewed a batch, the next one starts by itself. Off: Cygnus stops after the batch that is filling.">
   <input type="checkbox" id="keep-going" role="switch" {{'checked' if keep_going}}><span class="track" aria-hidden="true"></span><span>Keep going</span></label>
-<span class="bnote" id="batchnote" role="status" title="{{batch_note}}">{% if filling %}{{ 'Then the next batch, once you have reviewed these.' if keep_going else 'Stops after this batch.' }}{% if refill_queue %} {{refill_queue}} to fill again next.{% endif %}{% elif batch_note %}{{batch_note}}{% elif keep_going and auto_armed %}The next batch starts by itself when the queue is empty.{% else %}Fill next fills applications in the tool's browser; you approve them here.{% endif %}</span>
+<span class="bnote" id="batchnote" role="status" title="{{batch_note}}">{% if filling %}{{ 'Then the next batch, once you have reviewed these.' if keep_going else 'Stops after this batch.' }}{% if refill_queue %} {{refill_queue}} to fill again next.{% endif %}{% elif batch_note %}{{batch_note}}{% elif keep_going and not auto_blocked %}The next batch starts by itself once you have worked through the queue.{% else %}Fill next fills applications in the tool's browser; you approve them here.{% endif %}</span>
 <button type="button" class="ghost" id="batchshow" onclick="location.reload()" hidden>Show them</button>
 {% if live_tabs %}<span class="live" title="Filled forms open in the tool's browser: approving one submits it as it stands"><span class="dot"></span>{{live_tabs}} open</span>{% endif %}
 <div class="counters"><span class="today{{' done' if goal and today >= goal}}" id="today" title="{{'Approved in test mode (not sent)' if test_mode else 'Applications sent'}} since midnight{{', against your daily goal' if goal}}{% if streak %} · {{streak}}-day streak{% endif %}">{{'Tested' if test_mode else 'Sent'}} today <b>{{today}}</b>{% if goal %}<span class="of">/{{goal}}</span>
@@ -338,7 +338,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
         keep.checked = b.keep_going;
         if (document.getElementById('batch')) bnote.textContent = b.keep_going
           ? 'Then the next batch, once you have reviewed these.' : 'Stops after this batch.';
-        else bnote.textContent = b.keep_going ? 'Keep going is on: after Fill next, batches carry on by themselves.'
+        else bnote.textContent = b.keep_going ? 'Keep going is on: the next batch starts once you have worked through the queue.'
           : 'Keep going is off: Cygnus stops after each batch.';
       }).catch(function(){ keep.checked = !keep.checked; });
   });
