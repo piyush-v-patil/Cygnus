@@ -8,10 +8,12 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Apply: fill N forms, then review them right away | `autoapply run --review --limit 10` |
 | The next batch, in the same session | **Fill next** at the top of the review page (no new health check) |
+| Keep going batch after batch | nothing: the next batch starts when Ready and Needs input are empty |
+| Stop after the batch that is filling | tick **Stop after this batch** next to Fill next |
 | Open the app with no command (queue, Fill next, Settings) | the **Cygnus app** desktop icon (`autoapply shortcut --app` makes it) |
 | Only look at what's waiting (no new filling) | `autoapply review` |
 | Try it without sending anything | `autoapply run --review --limit 3 --test` |
-| See counts, spend, last run's time and cost | `autoapply status` |
+| See counts, spend, last run's time and cost | **Status** in the app, or `autoapply status` |
 | Update Cygnus (new features) | `git pull`, then `autoapply setup new` |
 
 ## Choosing companies
@@ -43,6 +45,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 
 | I want to… | Type |
 |---|---|
+| See, change or delete saved answers | **Answers** in the app |
 | See saved answers | `autoapply answers list` |
 | Edit saved answers in Notepad | `autoapply answers edit` |
 
@@ -52,7 +55,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Fill Stuck applications again on the next run | `autoapply requeue --lane stuck` (or `needs_input`, `ready`, `all`) |
 | After a test run: let test-approved jobs be applied for real | `autoapply requeue --lane tested` |
-| Check that everything is set up right | `autoapply health` |
+| Check that everything is set up right | **Check again** on the app's Status page, or `autoapply health` |
 | Simplify logged out / its profile needs a fix | `autoapply browser` |
 | Workday login, or which companies need an account | `autoapply workday` / `autoapply workday login` |
 | Open a company's Workday sign-up page yourself | `autoapply workday open <company>` |

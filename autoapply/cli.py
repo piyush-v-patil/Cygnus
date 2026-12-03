@@ -333,6 +333,8 @@ def _dispatch(args, paths: Paths) -> int:
             raise
         with _Held(lock):
             rep = run_health(ctx, probe_browser=not args.no_fill)
+            from .review.server import remember_health
+            remember_health(ctx, rep)
             if not rep.ok:
                 print(rep.render(), file=sys.stderr)
                 ctx.notifier.alert(rep.first_failure())
@@ -362,6 +364,8 @@ def _dispatch(args, paths: Paths) -> int:
         from .review.server import serve
         with RunLock(paths.lock):
             rep = run_health(ctx, probe_browser=True, review=True)
+            from .review.server import remember_health
+            remember_health(ctx, rep)
             if not rep.ok:
                 print(rep.render(), file=sys.stderr)
                 ctx.notifier.alert(rep.first_failure())

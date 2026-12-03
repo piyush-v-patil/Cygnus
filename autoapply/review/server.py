@@ -63,6 +63,11 @@ class Session:
         self.batch_note = ""               # how the last batch went (or that one is running)
         self.batch_task = None
         self.bg = None                     # answers being typed into other open forms
+        self.checking = False              # a health check from the Status page is running
+        # automatic batches: once you start one, the next starts when Ready and Needs input are
+        # empty, unless "Stop after this batch" is on; off again when a batch fills nothing or stops
+        self.auto_armed = False
+        self.stop_after = False
         self.health_ok = False             # the full health check passed once this session
 
     async def browser(self):
@@ -198,12 +203,14 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
     def page(request: Request, name: str, **kw):
         led = ctx.ledger
         counts = {lane: len(led.applications_in_lane(lane)) for lane in LANES}
+        maybe_auto(counts)                         # the queue you just emptied starts the next batch
         return TEMPLATES.TemplateResponse(request, name, {
             "counts": counts, "lane_titles": LANE_TITLES, "spend": led.month_spend(),
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
+            "stop_after": sess.stop_after, "auto_armed": sess.auto_armed, "today": sent_today(ctx),
             "live_tabs": len(ctx.live_tabs()), **kw})
 
     @app.get("/", response_class=HTMLResponse)
@@ -547,6 +554,106 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             await tab.close()
         return _back(STUCK, "Gave up on it.")
 
+    # ---- Answers: the answer bank -----------------------------------------------------
+    KIND_LABELS = {"yes_no": "Yes / No", "choice": "Choice", "number": "Number", "short_text": "Short text",
+                   "long_text": "Long text"}
+
+    @app.get("/answers", response_class=HTMLResponse)
+    async def answers_view(request: Request, q: str = ""):
+        bank = ctx.answers
+        items = sorted(bank.items, key=lambda a: (a.added, a.original.lower()), reverse=True)
+        return page(request, "answers.html", lane="answers", q=q, items=items, kinds=KIND_LABELS,
+                    unreadable=len(bank._unreadable), answers_path=str(ctx.paths.answers))
+
+    def _to_answers(msg: str, q: str = "") -> RedirectResponse:
+        from urllib.parse import quote
+        return RedirectResponse(f"/answers?msg={quote(msg)}" + (f"&q={quote(q)}" if q else ""), 303)
+
+    def _answer(question: str, kind: str):
+        return next((a for a in ctx.answers.items if a.question == question and a.kind == kind), None)
+
+    def _backup_answers() -> None:
+        p = ctx.paths.answers
+        if p.exists():
+            p.with_name("answers.yaml.bak").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+
+    @app.post("/answers/save")
+    async def answer_save(csrf: str = Form(""), question: str = Form(""), kind: str = Form(""),
+                          answer: str = Form(""), q: str = Form("")):
+        check_csrf(csrf)
+        a = _answer(question, kind)
+        if a is None:
+            return _to_answers("That answer is gone (deleted, or changed in answers.yaml). Nothing was changed.", q)
+        answer = answer.strip()
+        if not answer:
+            return _to_answers("An answer cannot be empty; use Delete to remove it.", q)
+        if answer == a.answer:
+            return _to_answers("Nothing changed.", q)
+        _backup_answers()
+        a.answer = answer
+        ctx.answers.save()
+        return _to_answers(f"Saved: “{a.original[:80]}” → {answer[:80]}. Used from the next form.", q)
+
+    @app.post("/answers/delete")
+    async def answer_delete(csrf: str = Form(""), question: str = Form(""), kind: str = Form(""),
+                            q: str = Form("")):
+        check_csrf(csrf)
+        a = _answer(question, kind)
+        if a is None:
+            return _to_answers("That answer was already gone.", q)
+        _backup_answers()
+        ctx.answers.items.remove(a)
+        ctx.answers.save()
+        return _to_answers(f"Deleted: “{a.original[:80]}”. The question goes to Needs input again "
+                           "(the previous file is kept as answers.yaml.bak).", q)
+
+    # ---- Status: counts, spend, last run, health ---------------------------------------
+    @app.get("/status", response_class=HTMLResponse)
+    async def status_view(request: Request):
+        import json
+
+        from ..pipeline import cost_line, run_breakdown, time_line
+        led = ctx.ledger
+        last = led.last_run()
+        run = None
+        if last:
+            counts = json.loads(last["counts_json"]) if last.get("counts_json") else {}
+            run = {"started": last["started_at"], "ended": last.get("ended_at"), "error": last.get("error"),
+                   "lines": [ln.strip() for ln in run_breakdown(counts)],
+                   "time": time_line(counts["timing"]) if counts.get("timing") else "",
+                   "cost": cost_line(led.run_spend(last))}
+        states = sorted(led.counts().items(), key=lambda kv: -kv[1])
+        reasons = list(led.reason_counts().items())[:12]
+        pending = led.db.execute("SELECT COUNT(*) FROM writeback_queue WHERE done_at IS NULL").fetchone()[0]
+        sent = led.db.execute(
+            "SELECT COUNT(*) FROM applications a JOIN postings p USING(posting_key) "
+            "WHERE p.state IN ('submitted', 'submitted_manual') AND a.submitted_at >= ?",
+            (datetime.now(timezone.utc).strftime("%Y-%m-01"),)).fetchone()[0]
+        health = getattr(ctx, "last_health", None)
+        return page(request, "status.html", lane="status", run=run, states=states, reasons=reasons,
+                    pending=pending, sent_month=sent, health=health, checking=sess.checking)
+
+    @app.post("/status/health")
+    async def status_health(csrf: str = Form("")):
+        check_csrf(csrf)
+        from urllib.parse import quote
+
+        from ..health import run_health
+        if sess.checking:
+            return RedirectResponse("/status?msg=" + quote("A check is already running."), 303)
+        sess.checking = True
+        try:
+            # the session's browser is open, so it is not started a second time to probe Simplify
+            rep = await asyncio.to_thread(run_health, ctx, False)
+        finally:
+            sess.checking = False
+        remember_health(ctx, rep)
+        if rep.ok:
+            sess.health_ok = True
+        msg = "Everything passed." if rep.ok and not rep.warnings else (
+            "Passed, with notes below." if rep.ok else f"Failed: {rep.first_failure()}")
+        return RedirectResponse("/status?msg=" + quote(msg), 303)
+
     # ---- Companies: pause and resume -------------------------------------------------
     @app.get("/companies", response_class=HTMLResponse)
     async def companies_view(request: Request, q: str = ""):
@@ -630,8 +737,10 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                 if not sess.health_ok:
                     # once per session; the browser is already open, so it is not probed again
                     rep = await asyncio.to_thread(run_health, ctx, False)
+                    remember_health(ctx, rep)
                     if not rep.ok:
                         sess.batch_note = f"Not filled: the health check failed ({rep.first_failure()})."
+                        _auto_off()
                         return
                     sess.health_ok = True
                 bs = await sess.browser()
@@ -641,11 +750,39 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
 
                 counts = await asyncio.to_thread(run_pipeline, ctx, n, False, fill_in_this_session)
             sess.batch_note = batch_note(counts)
+            if counts.get("stopped") or not batch_filled(counts):
+                _auto_off()                        # nothing left, or the budget / Simplify stopped it
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
             log.exception("the batch failed")
             sess.batch_note = f"The batch stopped early ({type(e).__name__}: {str(e)[:200]})."
+            _auto_off()
         finally:
             sess.filling = False
+
+    def _auto_off() -> None:
+        if sess.auto_armed and not sess.stop_after:
+            sess.batch_note += " Automatic batches are off; Fill next starts them again."
+        sess.auto_armed = False
+
+    def start_batch(n: int) -> None:
+        sess.batch_size, sess.filling = n, True
+        sess.batch_note = f"Filling the next {n}..."
+        sess.batch_task = asyncio.create_task(_batch(n))
+
+    def maybe_auto(counts: dict) -> bool:
+        """Start the next batch when the review queue is empty (Stuck does not count)."""
+        if (sess.auto_armed and not sess.stop_after and not sess.filling
+                and not counts.get(READY) and not counts.get(NEEDS_INPUT)):
+            start_batch(sess.batch_size)
+            sess.batch_note = f"Review queue empty: filling the next {sess.batch_size}..."
+            return True
+        return False
+
+    @app.post("/stop-after")
+    async def stop_after(csrf: str = Form(""), on: str = Form("")):
+        check_csrf(csrf)
+        sess.stop_after = on in ("1", "true", "on")
+        return JSONResponse({"stop_after": sess.stop_after})
 
     @app.post("/fill-next")
     async def fill_next(csrf: str = Form(""), n: str = Form(""), lane: str = Form(READY)):
@@ -659,23 +796,44 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             size = 0
         if not 1 <= size <= 200:
             return _back(lane, "How many to fill: a number from 1 to 200.")
-        sess.batch_size, sess.filling = size, True
-        sess.batch_note = f"Filling the next {size}..."
-        sess.batch_task = asyncio.create_task(_batch(size))
+        start_batch(size)
+        sess.auto_armed = True
         return _back(lane, f"Filling the next {size} application(s) in the tool's browser. "
                            "This page tells you when they are done.")
 
     @app.get("/batch")
     async def batch_status():
-        return JSONResponse({"filling": sess.filling, "note": sess.batch_note,
+        return JSONResponse({"filling": sess.filling, "note": sess.batch_note, "today": sent_today(ctx),
                              "counts": {ln: len(ctx.ledger.applications_in_lane(ln)) for ln in LANES}})
 
     return app
 
 
+def sent_today(ctx) -> int:
+    """Applications sent since local midnight (in test mode: approved without sending)."""
+    from datetime import time as dtime
+    start = datetime.combine(datetime.now().date(), dtime.min).astimezone(timezone.utc)
+    states = ("would_submit",) if ctx.never_submit else ("submitted", "submitted_manual")
+    return ctx.ledger.db.execute(
+        f"SELECT COUNT(*) FROM applications a JOIN postings p USING(posting_key) "
+        f"WHERE p.state IN ({','.join('?' * len(states))}) AND a.submitted_at >= ?",
+        (*states, start.strftime("%Y-%m-%dT%H:%M:%SZ"))).fetchone()[0]
+
+
+def batch_filled(counts: dict) -> int:
+    return sum(counts.get(k, 0) for k in (READY, NEEDS_INPUT, STUCK))
+
+
+def remember_health(ctx, rep) -> None:
+    """The latest health check, for the Status page."""
+    ctx.last_health = {"at": datetime.now().strftime("%b %d, %H:%M"), "ok": rep.ok,
+                       "checks": [{"name": c.name, "ok": c.ok, "warn": c.warn_only, "message": c.message}
+                                  for c in rep.checks]}
+
+
 def batch_note(counts: dict) -> str:
     """One line on what a batch did."""
-    filled = sum(counts.get(k, 0) for k in (READY, NEEDS_INPUT, STUCK))
+    filled = batch_filled(counts)
     if counts.get("stopped"):
         return f"The batch stopped: {counts['stopped']}"
     if not filled:
@@ -725,6 +883,7 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
 
     sess = Session(ctx)
     sess.health_ok = True                        # `autoapply run` checked it before this
+    sess.auto_armed = True                       # you started a batch: the next follows an empty queue
     sess.batch_size = limit or sess.batch_size
     app = create_app(ctx, sess, port)            # sets ctx.keep_tabs
 
@@ -742,11 +901,14 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             from ..pipeline import time_line
             print(_summary(counts))
             sess.batch_note = batch_note(counts)
+            if counts.get("stopped") or not batch_filled(counts):
+                sess.auto_armed = False              # nothing came of it: no automatic next batch
             if counts.get("timing"):
                 print(time_line(counts["timing"]))
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
             log.exception("the run failed")
             print(f"The run stopped early ({type(e).__name__}: {e}); opening the review queue anyway.")
+            sess.auto_armed = False
         from ..pipeline import cost_line
         last = ctx.ledger.last_run()
         if last:

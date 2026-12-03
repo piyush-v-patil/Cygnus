@@ -70,7 +70,7 @@ def test_lanes_render_with_badges_and_sources(client):
     assert r.status_code == 200
     assert "Acme — Backend Engineer" in r.text and Q in r.text
     assert re.search(r"Needs input<span class=\"badge\">1</span>", r.text)
-    assert "Spend this month" in r.text
+    assert "Claude spend this month" in r.text
     assert client.get("/lane/ready").text.count('class="card"') == 0
     assert client.get("/history").status_code == 200
 
