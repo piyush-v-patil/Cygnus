@@ -56,7 +56,7 @@ def test_one_queue_colors_each_card_and_puts_ready_first(client):
     assert page.count('<span class="m-') == 3                         # the Queue tab's colored counts
     only = client.get("/queue?only=stuck").text
     assert f'id="app{ids["greenhouse:c:3"]}"' in only and f'id="app{ids["greenhouse:a:1"]}"' not in only
-    assert ">Fill all again on the next run (1)</button>" in only
+    assert ">↻ Fill all 1 again now</button>" in only
 
 
 def test_actions_go_back_to_the_page_they_came_from(client):
@@ -133,7 +133,8 @@ def test_goal_meter_and_streak_in_the_header(client, monkeypatch):
     monkeypatch.setattr(server, "sent_by_day", lambda ctx, days=120: {date.today() - timedelta(days=1): 6,
                                                                        date.today() - timedelta(days=2): 5})
     page = client.get("/queue").text
-    assert "<b>3</b>&nbsp;/ 5" in page and "60% of today" in page and "🔥 2-day streak" in page
+    assert '<b>3</b><span class="of">/5</span>' in page and "60% of today" in page and "2-day streak" in page
+    assert '<span class="streak">🔥 2</span>' in page
     assert client.get("/batch").json()["streak"] == 2
 
 

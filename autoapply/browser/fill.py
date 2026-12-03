@@ -639,10 +639,12 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
 
     total = len(pending)
     done = {"n": 0}
+    ctx.fill_progress = {"done": 0, "total": total}      # for the review page's "3 of 10 filled"
 
     async def handle(bs, key):
         row = led.get(key)
         done["n"] += 1
+        ctx.fill_progress = {"done": done["n"], "total": total}
         if key.startswith("workday:"):
             from .workday import account_blocked, company_of
             if account_blocked(ctx, key):          # sign-in there failed earlier in this run
@@ -729,6 +731,10 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
 
     async def worker(bs):
         while not state["stop"]:
+            if getattr(ctx, "stop_requested", False):
+                # you clicked Stop in the review app: the forms already open finish, no new one starts
+                state["user_stop"] = True
+                return
             # one in-flight form per company (§8.1); asyncio is single-threaded,
             # so nothing can slip in between this check and busy.add()
             # one company at a time, and one Workday application at a time (it needs the front)
@@ -774,6 +780,9 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
         stats["stopped"] = state["stop"]
         log.error("run stopped: %s", state["stop"])
         ctx.notifier.alert(state["stop"])
+    elif state.get("user_stop") and pending:
+        stats["stopped_by_you"] = len(pending)
+        log.info("stopped by you: %d application(s) not started, they wait for the next batch", len(pending))
 
 
 async def _shot(ctx, page, key: str) -> str | None:

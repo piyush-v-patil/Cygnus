@@ -68,9 +68,10 @@ async def verify_plan(page, plan: list[dict], hints: dict) -> list[str]:
 
 
 async def apply_plan(ctx, page, plan: list[dict], hints: dict, resume_path=None,
-                     with_simplify: bool = False) -> list[str]:
+                     with_simplify: bool = False, only_empty: bool = False) -> list[str]:
     """Type the plan into the form. Simplify's entries are left to Simplify unless
-    `with_simplify` (a quick reopen: no Simplify run)."""
+    `with_simplify` (a quick reopen: no Simplify run). `only_empty`: fields that already
+    have a value are left as they are (a kept tab you may have edited by hand)."""
     fields = await enumerate_fields(page, hints)
     problems = []
     for e in plan:
@@ -78,7 +79,10 @@ async def apply_plan(ctx, page, plan: list[dict], hints: dict, resume_path=None,
             continue
         f = _match(fields, e)
         if f is None:
-            problems.append(f"field gone: {e.get('label')!r}")
+            if not only_empty:
+                problems.append(f"field gone: {e.get('label')!r}")
+            continue
+        if only_empty and not f.empty:
             continue
         value = e["value"]
         if e["source"] == "resume" and resume_path is not None:
