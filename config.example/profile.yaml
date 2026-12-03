@@ -42,7 +42,6 @@ resumes:                             # role family -> PDF in resumes/
 
 browser:
   parallel_tabs: 3
-  windows: 1                        # 2-3: each window fills one form in front at once (Simplify needs the front); keep them open, not minimised
   headless: false                    # must stay false in v1
   # executable_path: null            # only to override Playwright's bundled Chromium
   simplify_consent: essentials       # answer to Simplify's data-consent card: essentials | accept
