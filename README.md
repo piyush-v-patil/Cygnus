@@ -120,6 +120,17 @@ The top of every page in the app has a number box and **Fill next**. Type how ma
 - The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
 - One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into open forms after the batch, when you open the form.
 - The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
+- **Automatic next batch.** Once you have started a batch (Fill next, or `autoapply run --review`), the next one starts by itself as soon as Ready and Needs input are empty, with the same number. Stuck applications do not hold it up. Tick **Stop after this batch** next to Fill next to stop after the one that is filling (untick it to carry on). Automatic batches also stop by themselves when a batch finds nothing left to fill, or stops on an error, the budget or the health check; Fill next starts them again. Opening the app never starts filling by itself.
+- **When a batch is done** the page plays a short chime, shows a desktop notification (your browser asks once whether Cygnus may notify you, on your first Fill next) and marks the tab title, so you can work in another window meanwhile.
+- **Sent today** next to it counts the applications sent since midnight (in test mode: approved without sending).
+
+### Answers page
+
+**Answers** in the app lists every saved answer, newest first, with a filter box. Change an answer (Yes / No buttons for yes/no questions, a text box for the rest) and click **Save**, or **Delete** it so the question goes to Needs input again. The previous `answers.yaml` is kept as `answers.yaml.bak` on each change. Entries a hand edit made unreadable are reported, and left in the file for you to fix. It does the same as `autoapply answers edit`, without Notepad.
+
+### Status page
+
+**Status** shows what is waiting, applications sent this month, Claude spend against your budget, the last run's numbers (found, filtered, scored, filled, time and cost), postings by state and pending write-backs. **Check again** runs the health check (profile, resumes, Claude key and budget, GitHub, Discord, mail, job sources) and lists each as PASS, NOTE or FAIL; it does not start a second browser. A passed check counts for Fill next, so the next batch does not check again.
 
 ### Companies page
 

@@ -1,4 +1,5 @@
 """Review page "Fill next N": another batch in the same session, health checked once."""
+import re
 import threading
 import time
 
@@ -59,10 +60,11 @@ def test_fill_next_runs_batches_with_one_health_check(bclient):
     assert r.status_code == 303 and "Filling+the+next+7" in r.headers["location"].replace("%20", "+")
     b = wait_done(bclient)
     assert b["note"] == "Batch done: filled 3 (2 ready, 1 need your answers, 0 stuck)."
-    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"})
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"}, follow_redirects=False)
     wait_done(bclient)
     assert bclient.calls["runs"] == [7, 7]
     assert bclient.calls["health"] == 1                       # once per session, not per batch
+    bclient.sess.stop_after = True
     page = bclient.get("/lane/ready").text
     assert 'name="n" min="1" max="200" value="7"' in page    # the size is remembered
 
@@ -124,3 +126,73 @@ def test_answers_are_saved_while_a_batch_fills(bclient):
         bclient.gate.set()
     wait_done(bclient)
     assert bclient.ctx.ledger.get("greenhouse:a:1").state == "ready"
+
+
+# ---- automatic batches: the next starts when Ready and Needs input are empty --------
+
+def test_opening_the_app_does_not_start_filling(bclient):
+    bclient.get("/lane/ready")
+    bclient.get("/settings")
+    assert bclient.calls["runs"] == [] and bclient.get("/batch").json()["filling"] is False
+
+
+def test_an_empty_queue_starts_the_next_batch(bclient):
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
+    wait_done(bclient)
+    page = bclient.get("/lane/ready").text                 # you emptied the queue: the next batch starts
+    assert "Review queue empty: filling the next 4" in page
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [4, 4]
+    assert bclient.calls["health"] == 1
+
+
+def test_a_waiting_application_holds_the_next_batch(bclient):
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
+    wait_done(bclient)
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")   # still waiting for you
+    bclient.get("/lane/needs_input")
+    assert bclient.calls["runs"] == [4]
+
+
+def test_stop_after_this_batch(bclient):
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
+    r = bclient.post("/stop-after", data={"csrf": bclient.csrf, "on": "1"})
+    assert r.json() == {"stop_after": True}
+    wait_done(bclient)
+    page = bclient.get("/lane/ready").text
+    assert 'id="stop-after" checked' in page
+    assert bclient.calls["runs"] == [4]
+    bclient.post("/stop-after", data={"csrf": bclient.csrf, "on": "0"})
+    bclient.get("/lane/ready")                              # unticked: it carries on
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [4, 4]
+    assert bclient.post("/stop-after", data={"csrf": "x", "on": "1"}).status_code == 403
+
+
+def test_a_batch_that_fills_nothing_turns_automatic_batches_off(bclient, monkeypatch):
+    def empty_run(ctx_, limit=None, no_fill=False, fill_runner=None):
+        bclient.calls["runs"].append(limit)
+        return {}
+    monkeypatch.setattr(pipeline, "run", empty_run)
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
+    note = wait_done(bclient)["note"]
+    assert note.startswith("Nothing left to fill") and "Automatic batches are off" in note
+    bclient.get("/lane/ready")
+    assert bclient.calls["runs"] == [4]                     # no endless empty batches
+
+
+def test_sent_today_counter(bclient):
+    from datetime import datetime, timedelta, timezone
+
+    from .test_browser import seed
+    led = bclient.ctx.ledger
+    now = datetime.now(timezone.utc)
+    for i, (state, when) in enumerate([("submitted", now), ("submitted_manual", now),
+                                        ("submitted", now - timedelta(days=2))]):
+        key = f"greenhouse:c{i}:{i}"
+        seed(bclient.ctx, key, company=f"C{i}")
+        led.upsert_application(key, submitted_at=when.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        led.db.execute("UPDATE postings SET state=? WHERE posting_key=?", (state, key))
+    page = bclient.get("/lane/ready").text
+    assert re.search(r"Sent today: <b>2</b>", page)
+    assert bclient.get("/batch").json()["today"] == 2

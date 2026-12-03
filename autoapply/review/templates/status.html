@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% block body %}
+<div class="tiles">
+  <a class="tile" href="/lane/ready"><span class="k">Ready</span><b>{{counts.ready}}</b></a>
+  <a class="tile" href="/lane/needs_input"><span class="k">Needs input</span><b>{{counts.needs_input}}</b></a>
+  <a class="tile" href="/lane/stuck"><span class="k">Stuck</span><b>{{counts.stuck}}</b></a>
+  <a class="tile" href="/history"><span class="k">Sent this month</span><b>{{sent_month}}</b></a>
+  <div class="tile"><span class="k">Claude spend this month</span><b>${{ '%.2f' % spend }}</b>
+    <span class="meter" role="img" aria-label="{{ (100 * spend / budget)|round|int if budget else 0 }}% of the budget"><span style="width:{{ [100 * spend / budget if budget else 0, 100]|min }}%"></span></span>
+    <span class="k">of ${{ '%.2f' % budget }}</span></div>
+</div>
+
+<section class="card plain">
+  <div class="sec-head"><h2>Health check</h2>
+    <form method="post" action="/status/health" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Checking\u2026'"><input type="hidden" name="csrf" value="{{csrf}}">
+      <button {{'disabled' if checking}}>{{'Checking…' if checking else 'Check again'}}</button></form></div>
+  {% if health %}<p class="meta">Last checked {{health.at}}{% if not health.ok %} — <b class="stuck">something needs fixing</b>{% endif %}</p>
+  <table class="co-table health"><tbody>{% for c in health.checks %}
+    <tr><td style="width:1%"><span class="flag {{'fit hi' if c.ok else 'warn' if c.warn else 'bad'}}">{{'PASS' if c.ok else 'NOTE' if c.warn else 'FAIL'}}</span></td>
+      <td style="width:auto;color:var(--text)"><b>{{c.name}}</b> <span class="meta">{{c.message}}</span></td></tr>{% endfor %}
+  </tbody></table>
+  {% else %}<p class="meta">Not checked in this session yet.</p>{% endif %}
+  <p class="from">Checks your profile, resumes, Claude key and budget, GitHub, Discord, mail and job sources. It does not open a second browser.</p>
+</section>
+
+<section class="card plain">
+  <h2>Last run</h2>
+  {% if run %}<p class="meta">{{run.started}} → {{run.ended or 'running, or it stopped'}}{% if run.error %} · <span class="stuck">{{run.error}}</span>{% endif %}</p>
+  <ul class="lines">{% for ln in run.lines %}<li>{{ln}}</li>{% endfor %}</ul>
+  {% if run.time %}<p class="meta">{{run.time}}</p>{% endif %}<p class="meta">{{run.cost}}</p>
+  {% else %}<p class="meta">No run yet. Fill next starts one.</p>{% endif %}
+</section>
+
+<section class="card plain">
+  <h2>Postings by state</h2>
+  <table class="co-table"><tbody>{% for st, n in states %}<tr><td>{{st.replace('_', ' ')}}</td><td class="num">{{n}}</td></tr>{% else %}<tr><td class="meta">No postings yet.</td></tr>{% endfor %}</tbody></table>
+  {% if reasons %}<details class="adv"><summary>Top reasons</summary>
+  <table class="co-table"><tbody>{% for k, n in reasons %}<tr><td>{{k.replace(':', ' · ').replace('_', ' ')}}</td><td class="num">{{n}}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+  {% if pending %}<p class="meta">Write-backs to job-monitor waiting: {{pending}} (sent with the next batch or when the session ends).</p>{% endif %}
+</section>
+{% endblock %}
