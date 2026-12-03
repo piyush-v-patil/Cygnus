@@ -59,7 +59,8 @@ def test_fill_next_runs_batches_with_one_health_check(bclient):
     r = bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"}, follow_redirects=False)
     assert r.status_code == 303 and "Filling+the+next+7" in r.headers["location"].replace("%20", "+")
     b = wait_done(bclient)
-    assert b["note"] == "Batch done: filled 3 (2 ready, 1 need your answers, 0 stuck)."
+    assert b["note"] == ("Batch done: filled 3 of 7 (2 ready, 1 need your answers, 0 stuck). "
+                         "No more postings were waiting to be filled.")
     bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "7"}, follow_redirects=False)
     wait_done(bclient)
     assert bclient.calls["runs"] == [7, 7]

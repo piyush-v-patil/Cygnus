@@ -130,6 +130,8 @@ Each submission is saved under `submissions\<date>_<company>_<title>_<id>\`. The
 
 The top of every page in the app has a number box and **Fill next**. Type how many (1-200) and click it: Cygnus looks at and fills the next postings in the same browser, exactly like `autoapply run --limit N`, and the page tells you when they are done. Review them, then click **Fill next** again for the next batch.
 
+**How many get filled.** The number is how many applications to fill, where the postings allow it. Cygnus fetches and scores that many new postings first. When fewer pass (below your fit cutoff, removed from the board, a blocker such as no visa sponsorship, the per-company limit), it fetches and scores more, until that many can be filled. It stops at three times the number scored in one batch, to bound Claude costs; **Settings → Run & company limits → Look further when few pass** sets that (*No* = look at only the number asked, *Up to 2×*, *3×* or *5×*). `autoapply run --limit N` and the overnight fill work the same way. When a batch still fills fewer, its message says where the rest went: *Batch done: filled 3 of 10 (2 ready, 1 need your answers, 0 stuck). The rest: 6 below your fit cutoff, 2 no visa sponsorship, 1 removed job(s).* Postings below the cutoff are held, not dropped: they are filled later if you lower the cutoff or a better-matching resume raises their score.
+
 - The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
 - One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into the open forms as soon as the batch is done.
 - The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
@@ -167,7 +169,7 @@ Set **Daily goal** in Settings → Review & daily goal (5 to 100 a day). The top
 
 ### Companies page
 
-**Companies** in the app lists the paused companies (yours and the automatic ones from *Company limits*) with a **Resume** button, and the companies with postings waiting, most first, with how many are waiting and how many you have sent. **Pause 30 days** on a row pauses that company; **Pause a company** above it takes any name (pick from the list as you type) and 7 to 90 days. The filter box narrows the list. It does the same as `autoapply companies pause|resume`, and works while a batch is filling (the batch that is running keeps the companies it started with).
+**Companies** in the app lists the paused companies (yours and the automatic ones from *Run & company limits*) with a **Resume** button, and the companies with postings waiting, most first, with how many are waiting and how many you have sent. **Pause 30 days** on a row pauses that company; **Pause a company** above it takes any name (pick from the list as you type) and 7 to 90 days. The filter box narrows the list. It does the same as `autoapply companies pause|resume`, and works while a batch is filling (the batch that is running keeps the companies it started with).
 
 ### Settings page
 

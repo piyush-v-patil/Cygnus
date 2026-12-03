@@ -9,6 +9,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | Apply: fill N forms, then review them right away | `autoapply run --review --limit 10` |
 | The next batch, in the same session | **Fill next** at the top of the review page (no new health check) |
 | Keep going batch after batch | leave **Keep going** on: the next batch starts when you have worked through Ready and Needs input (or earlier: Settings → *Start the next batch*) |
+| A batch fills fewer than the number asked | its message says why (below the cutoff, removed, …); it already scored up to 3× as many: Settings → *Look further when few pass* |
 | Stop after the batch that is filling | switch **Keep going** off, next to Fill next |
 | Stop the batch now (open forms finish, no new ones) | **■ Stop**, where Fill next was |
 | Fill one application again, now | **↻ Fill again** on its card (right after the batch, if one is filling) |

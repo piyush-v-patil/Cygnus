@@ -233,12 +233,17 @@ class MailCfg(_Strict):
 
 
 class LimitsCfg(_Strict):
-    """How much of a run, and of a month, one company may take (autoapply/companies.py)."""
+    """How much of a run, and of a month, one company may take (autoapply/companies.py), and
+    how far a run with a number looks for postings that pass (look_further)."""
     per_company_per_run: int | None = Field(1, ge=1)  # postings filled per company in one run; null = no limit
     # automatic pause: `company_max` applications sent to a company within `company_days`
     # days pause it until the oldest of them is `company_days` old. null = off
     company_max: int | None = Field(None, ge=1)
     company_days: int = Field(30, ge=1, le=365)
+    # a run with a number (Fill next 10, `run --limit 10`) that finds fewer than that passing
+    # (below the cutoff, removed, blockers) fetches and scores more postings, until that many
+    # can be filled or this many times the number were scored in the run. 1 = only the number
+    look_further: int = Field(3, ge=1, le=10)
 
 
 class WorkCfg(_Strict):
