@@ -132,8 +132,9 @@ def test_wrong_simplify_visa_answer_is_corrected_and_the_run_goes_on(bctx):
     assert "Your visa answers" in html and "sponsorship answer needs your eye" in html
 
 
-def test_simplify_gets_one_form_at_a_time(bctx):
+def test_simplify_takes_turns_across_three_tabs_when_parallel_fill_is_off(bctx):
     bctx.profile.browser.parallel_tabs = 3
+    bctx.simplify_parallel = False            # the hidden-tab pause is on: forms take turns
     inner = simplify_mock()
     running, most = [0], [0]
 
