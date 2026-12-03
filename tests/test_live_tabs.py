@@ -73,10 +73,7 @@ def test_live_tab_is_submitted_as_it_stands_with_hand_edits(lctx, monkeypatch):
     assert {f["label"]: f["value"] for f in sent}["LinkedIn Profile"] == "https://linkedin.com/in/jane-edited"
 
 
-@pytest.mark.parametrize("breakage", ["empty_required", "too_old"])
-def test_unusable_tab_falls_back_to_refill(lctx, monkeypatch, breakage):
-    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
-    seed(lctx, GH)
+def _spy_replay(monkeypatch):
     refilled = []
     real_replay = submit_mod.replay
 
@@ -84,14 +81,63 @@ def test_unusable_tab_falls_back_to_refill(lctx, monkeypatch, breakage):
         refilled.append(app["posting_key"])
         return await real_replay(ctx, bs, app)
     monkeypatch.setattr(submit_mod, "replay", spy)
+    return refilled
+
+
+def _sent(ctx):
+    sent = json.loads((Path(ctx.ledger.application(GH)["submission_dir"]) / "fields.json").read_text())
+    return {f["label"]: f["value"] for f in sent}
+
+
+def test_a_field_emptied_in_the_kept_tab_is_filled_in_place(lctx, monkeypatch):
+    """No reload: the plan's value goes back into the field that lost it, and a hand edit
+    elsewhere in the form stays."""
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
 
     async def go():
         async with BrowserSession(lctx) as bs:
             await fill_many(lctx, [GH], RunStats(), session=bs)
-            if breakage == "empty_required":
-                await lctx.open_tabs[GH].fill("#email", "")
-            else:
-                lctx.profile.browser.tab_max_age_min = 0
+            tab = lctx.open_tabs[GH]
+            await tab.fill("#question_101", "https://linkedin.com/in/jane-edited")   # a hand edit
+            await tab.fill("#email", "")                                             # lost a value
+            return await submit(lctx, bs, GH)
+    result = asyncio.run(go())
+    assert refilled == [] and result["state"] == "would_submit", result
+    sent = _sent(lctx)
+    assert sent["LinkedIn Profile"] == "https://linkedin.com/in/jane-edited"
+    email = next(e["value"] for e in lctx.ledger.application(GH)["fill_plan"] if e.get("label", "").startswith("Email"))
+    assert email and sent["Email*"] == email
+
+
+def test_a_required_field_nobody_has_an_answer_for_is_left_to_you(lctx, monkeypatch):
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            plan = [e for e in lctx.ledger.application(GH)["fill_plan"] if not e.get("label", "").startswith("Email")]
+            lctx.ledger.upsert_application(GH, fill_plan=plan)
+            await lctx.open_tabs[GH].fill("#email", "")
+            result = await submit(lctx, bs, GH)
+            return result, lctx.has_live_tab(GH)
+    result, kept = asyncio.run(go())
+    assert refilled == [] and kept                       # the form stays open, as you left it
+    assert result["state"] == "ready" and "Email" in result["detail"], result
+
+
+def test_a_too_old_tab_is_refilled(lctx, monkeypatch):
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            lctx.profile.browser.tab_max_age_min = 0
             return await submit(lctx, bs, GH)
     result = asyncio.run(go())
     assert refilled == [GH] and result["state"] == "would_submit", result

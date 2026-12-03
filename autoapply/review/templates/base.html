@@ -21,8 +21,9 @@ body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-seri
 a{color:var(--accent)}
 
 /* ---- top bar ---- */
-header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:0 20px;
-  display:flex;gap:18px;align-items:center;min-height:52px;flex-wrap:wrap}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
+.bar1{display:flex;gap:18px;align-items:center;height:52px;padding:0 20px}
+.bar2{display:flex;gap:14px;align-items:center;height:46px;padding:0 20px;border-top:1px solid var(--line);font-size:13px}
 header h1{font-size:15px;margin:0;letter-spacing:.01em;white-space:nowrap}
 nav{display:flex;gap:2px;align-self:stretch}
 nav a{display:flex;align-items:center;gap:6px;color:var(--muted);text-decoration:none;padding:0 12px;border-bottom:2px solid transparent;font-weight:500}
@@ -32,19 +33,40 @@ nav a.on{color:var(--text);border-bottom-color:var(--accent)}
 nav a.l-needs_input.has .badge{background:var(--warn-soft);color:var(--warn)}
 nav a.l-stuck.has .badge{background:var(--bad-soft);color:var(--bad)}
 nav a.l-ready.has .badge{background:var(--accent-soft);color:var(--accent)}
-.top-right{margin-left:auto;display:flex;gap:14px;align-items:center;color:var(--muted);font-size:13px;flex-wrap:wrap}
+.top-right{margin-left:auto;display:flex;gap:12px;align-items:center;color:var(--muted);font-size:13px;flex-wrap:nowrap;white-space:nowrap}
 .top-right b{color:var(--text)}
+.counters{margin-left:auto;display:flex;gap:14px;align-items:center;color:var(--muted);white-space:nowrap;flex:none}.counters b{color:var(--text)}
+@media (max-width:1050px){.today .meter{display:none}}
 .test{background:var(--warn);color:#fff;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600}
+.batchctl{width:236px;height:34px;display:flex;align-items:center;gap:6px;flex:none}
+.batchctl.busy{background:var(--accent-soft);border-radius:8px;padding:0 4px 0 10px}
 .fill{display:flex;gap:6px;align-items:center}
-.fill input[type=number]{width:72px;height:32px;padding:0 8px}
-.batch{display:inline-flex;align-items:center;gap:8px;color:var(--text);font-weight:500}
+.fill input[type=number]{width:58px;height:32px;padding:0 6px;font-variant-numeric:tabular-nums}
+.fill .unit{color:var(--muted)}
+.batch{display:inline-flex;align-items:center;gap:8px;color:var(--text);font-weight:500;flex:1;min-width:0;overflow:hidden}
+.batch #batchshort{overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.stopbtn{height:26px;padding:0 10px;font-size:12px;color:var(--bad);background:var(--card);border:1px solid var(--line-2)}
+.stopbtn:disabled{color:var(--muted)}
+.switch{display:inline-flex;align-items:center;gap:7px;color:var(--text);cursor:pointer;user-select:none;flex:none}
+.switch input{position:absolute;opacity:0;width:1px;height:1px}
+.switch .track{width:30px;height:18px;border-radius:9px;background:var(--line-2);position:relative;transition:background .15s}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.switch input:checked + .track{background:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(12px)}
+.switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
+.sep{width:1px;height:20px;background:var(--line)}
+.today{display:inline-flex;align-items:center;gap:4px;flex:none}
+.today .of{color:var(--muted)}
+.today .meter{width:56px;margin-left:4px}.today .meter span{background:var(--st-ready)}
+.today.done b{color:var(--st-ready)}
+.today .streak{margin-left:6px;color:var(--text)}
+.spend{font-variant-numeric:tabular-nums;flex:none}.spend b,.today b{font-variant-numeric:tabular-nums}
+.bnote{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.bar2 #batchshow{height:28px;padding:0 10px;font-size:12px}
+.live{display:inline-flex;align-items:center;color:var(--muted);flex:none}
 .spin{width:14px;height:14px;border:2px solid var(--line-2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none;border-top-color:var(--line-2);background:var(--accent-soft)}}
-.batchbar{background:var(--accent-soft);color:var(--text);border-radius:8px;padding:9px 14px;margin-bottom:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.batchbar button{margin-left:auto}
-.stopafter{display:inline-flex;align-items:center;gap:6px;color:var(--text);cursor:pointer;white-space:nowrap}
-.stopafter input{width:16px;height:16px;accent-color:var(--accent)}
 .today b{font-variant-numeric:tabular-nums}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
@@ -215,10 +237,6 @@ kbd{font:600 11.5px ui-monospace,SFMono-Regular,Consolas,monospace;border:1px so
 .empty.big{font-size:16px;padding:80px 20px}.empty.big .spin{display:inline-block;margin-bottom:10px}
 p.keys{margin:6px 0 0;text-align:center}
 /* ---- goal ---- */
-.goal{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
-.goal .meter{width:90px}.goal .meter span{background:var(--st-ready)}
-.goal.done b{color:var(--st-ready)}
-.streak{white-space:nowrap}
 .celebrate{background:var(--ok-soft);color:var(--ok);border-radius:8px;padding:10px 14px;margin-bottom:16px;font-weight:600}
 nav a .mini{display:inline-flex;gap:3px}
 nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px;line-height:17px;text-align:center;font-weight:600;color:#fff}
@@ -231,8 +249,10 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 .qpage .why a{color:var(--muted)}
 
 @media (max-width:720px){
-  header{padding:8px 14px;gap:8px}nav{align-self:auto;max-width:100%;overflow-x:auto}nav a{padding:6px 8px;white-space:nowrap}
-  .top-right{margin-left:0;width:100%}
+  .bar1{height:auto;padding:8px 14px;gap:8px;flex-wrap:wrap}nav{align-self:auto;max-width:100%;overflow-x:auto}nav a{padding:6px 8px;white-space:nowrap}
+  .top-right{margin-left:0}
+  .counters{margin-left:0;order:4;flex-basis:100%}
+  .bar2{height:auto;min-height:46px;padding:6px 14px;flex-wrap:wrap;gap:8px 12px}.bnote{flex-basis:100%;order:3}
   main{padding:14px 12px 40px}
   .card-head{padding:12px}
   .card-actions{padding:0 12px 12px;gap:6px}
@@ -242,7 +262,8 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
   .row{grid-template-columns:1fr}
 }
 </style></head><body>
-<header><h1>Cygnus</h1>
+<header>
+<div class="bar1"><h1>Cygnus</h1>
 <nav><a href="/queue" class="{{'on' if lane in ('queue', 'focus')}}" title="Green: ready to send · Yellow: needs your answer · Blue: do it by hand">Queue
   <span class="mini">{% for l in ['ready','needs_input','stuck'] %}{% if counts[l] %}<span class="m-{{l}}" title="{{lane_titles[l]}}">{{counts[l]}}</span>{% endif %}{% endfor %}{% if not (counts.ready or counts.needs_input or counts.stuck) %}<span class="badge">0</span>{% endif %}</span></a>
 <a href="/questions" class="{{'on' if lane=='questions'}}">Questions{% if n_questions %}<span class="badge">{{n_questions}}</span>{% endif %}</a>
@@ -252,31 +273,40 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 <a href="/status" class="{{'on' if lane=='status'}}">Status</a>
 <a href="/settings" class="{{'on' if lane=='settings'}}">Settings</a></nav>
 <div class="top-right">
-{% if filling %}<span class="batch" id="batch" role="status"><span class="spin" aria-hidden="true"></span>{{batch_note}}</span>
-{% else %}<form class="fill" method="post" action="/fill-next" title="Fill the next applications in the tool's browser (no new health check)">
+{% if test_mode %}<span class="test" title="Approving records the application as tested; nothing is submitted">TEST MODE</span>{% endif %}
+</div></div>
+{# the batch row: always there, always this height; only its words change #}
+<div class="bar2">
+<div class="batchctl{{' busy' if filling}}" id="batchctl">
+{% if filling %}<span class="batch" id="batch" role="status"><span class="spin" aria-hidden="true"></span><span id="batchshort">{{batch_short}}</span></span>
+  <form class="inline" method="post" action="/stop-batch" id="stopform"><input type="hidden" name="csrf" value="{{csrf}}">
+    <button class="stopbtn" id="stopbtn" title="Finish the forms already open in the tool's browser, start no new ones, and no next batch">■ Stop</button></form>
+{% else %}<form class="fill" method="post" action="/fill-next" title="Fill the next applications in the tool's browser">
   <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="lane" value="{{only or 'ready'}}">
-  <label for="fill-n" class="sr">How many</label>
-  <input id="fill-n" type="number" name="n" min="1" max="200" value="{{batch_size}}" required>
-  <button class="primary">Fill next</button></form>{% endif %}
-<label class="stopafter" title="Off: the next batch starts by itself once Ready and Needs input are empty">
-  <input type="checkbox" id="stop-after" {{'checked' if stop_after}}> Stop after this batch</label>
-{% if goal %}<span class="goal{{' done' if today >= goal}}" id="today" title="{{'Approved in test mode (not sent) since midnight' if test_mode else 'Applications sent since midnight'}}, against your daily goal">{{'Tested' if test_mode else 'Sent'}} today: <b>{{today}}</b>&nbsp;/ {{goal}}
-  <span class="meter" role="img" aria-label="{{ [100 * today // goal, 100]|min }}% of today's goal"><span style="width:{{ [100 * today / goal, 100]|min }}%"></span></span></span>
-{% if streak %}<span class="streak" title="Days in a row that reached your goal">🔥 {{streak}}-day streak</span>{% endif %}
-{% else %}<span class="today" id="today" title="{{'Approved in test mode (not sent) since midnight' if test_mode else 'Applications sent since midnight'}}">{{'Tested' if test_mode else 'Sent'}} today: <b>{{today}}</b></span>{% endif %}
-{% if test_mode %}<span class="test">TEST MODE — nothing is submitted</span>{% endif %}
-{% if live_tabs %}<span><span class="dot"></span>{{live_tabs}} form{{'s' if live_tabs != 1}} open in the tool's browser</span>{% endif %}
-<span title="Claude spend this month">Spend: <b>${{ '%.2f' % spend }}</b> of ${{ '%.2f' % budget }}</span></div></header>
+  <button class="primary">Fill next</button>
+  <label for="fill-n" class="sr">How many applications</label>
+  <input id="fill-n" type="number" name="n" min="1" max="200" value="{{batch_size}}" required><span class="unit">jobs</span></form>{% endif %}
+</div>
+<label class="switch" id="keepsw" title="On: once you have reviewed a batch, the next one starts by itself. Off: Cygnus stops after the batch that is filling.">
+  <input type="checkbox" id="keep-going" role="switch" {{'checked' if keep_going}}><span class="track" aria-hidden="true"></span><span>Keep going</span></label>
+<span class="bnote" id="batchnote" role="status" title="{{batch_note}}">{% if filling %}{{ 'Then the next batch, once you have reviewed these.' if keep_going else 'Stops after this batch.' }}{% if refill_queue %} {{refill_queue}} to fill again next.{% endif %}{% elif batch_note %}{{batch_note}}{% elif keep_going and auto_armed %}The next batch starts by itself when the queue is empty.{% else %}Fill next fills applications in the tool's browser; you approve them here.{% endif %}</span>
+<button type="button" class="ghost" id="batchshow" onclick="location.reload()" hidden>Show them</button>
+{% if live_tabs %}<span class="live" title="Filled forms open in the tool's browser: approving one submits it as it stands"><span class="dot"></span>{{live_tabs}} open</span>{% endif %}
+<div class="counters"><span class="today{{' done' if goal and today >= goal}}" id="today" title="{{'Approved in test mode (not sent)' if test_mode else 'Applications sent'}} since midnight{{', against your daily goal' if goal}}{% if streak %} · {{streak}}-day streak{% endif %}">{{'Tested' if test_mode else 'Sent'}} today <b>{{today}}</b>{% if goal %}<span class="of">/{{goal}}</span>
+  <span class="meter" role="img" aria-label="{{ [100 * today // goal, 100]|min }}% of today's goal"><span style="width:{{ [100 * today / goal, 100]|min }}%"></span></span>{% endif %}{% if streak %}<span class="streak">🔥 {{streak}}</span>{% endif %}</span>
+<span class="spend" title="Claude spend this month">Spend <b>${{ '%.2f' % spend }}</b> / ${{ '%.0f' % budget }}</span></div>
+</div></header>
 <main>{% if flash %}<div class="flash">{{flash}}</div>{% endif %}
 <div class="celebrate" id="celebrate" hidden>🎉 Daily goal reached: {{goal}} today. Nice work.</div>
-<div class="batchbar" id="batchbar" role="status"{% if filling or not batch_note %} hidden{% endif %}><span id="batchnote">{{batch_note}}</span>
-  <button type="button" id="batchshow" onclick="location.reload()" hidden>Show them</button></div>{% block body %}{% endblock %}</main>
+{% block body %}{% endblock %}</main>
 <script>
 (function(){
-  // collapse: a card's header toggles its body; the choice is remembered per application
+  // collapse: cards start folded, except one with questions for you; a card's header toggles it,
+  // and that choice holds until the app is closed (it is not kept for next time)
   var KEY = 'cygnus.card.';
-  function store(id, open){ try { localStorage.setItem(KEY + id, open ? '1' : '0'); } catch (e) {} }
-  function saved(id){ try { return localStorage.getItem(KEY + id); } catch (e) { return null; } }
+  function store(id, open){ try { sessionStorage.setItem(KEY + id, open ? '1' : '0'); } catch (e) {} }
+  function saved(id){ try { return sessionStorage.getItem(KEY + id); } catch (e) { return null; } }
+  try { Object.keys(localStorage).forEach(function(k){ if (k.indexOf(KEY) === 0) localStorage.removeItem(k); }); } catch (e) {}
   function set(card, open){
     card.classList.toggle('open', open);
     var t = card.querySelector('.twisty'); if (t) t.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -299,11 +329,29 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
   // a batch filling: check every few seconds; when it is done, say so (and reload if nothing was typed here)
   var dirty = false;
   document.addEventListener('input', function(){ dirty = true; });
-  // Stop after this batch: saved at once, no page reload
-  var stop = document.getElementById('stop-after');
-  if (stop) stop.addEventListener('change', function(){
-    var fd = new FormData(); fd.append('csrf', '{{csrf}}'); fd.append('on', stop.checked ? '1' : '0');
-    fetch('/stop-after', {method: 'POST', body: fd}).catch(function(){ stop.checked = !stop.checked; });
+  // Keep going: saved at once, no page reload; the line next to it says what happens now
+  var keep = document.getElementById('keep-going'), bnote = document.getElementById('batchnote');
+  if (keep) keep.addEventListener('change', function(){
+    var fd = new FormData(); fd.append('csrf', '{{csrf}}'); fd.append('on', keep.checked ? '1' : '0');
+    fetch('/keep-going', {method: 'POST', body: fd}).then(function(r){ if (!r.ok) throw r; return r.json(); })
+      .then(function(b){
+        keep.checked = b.keep_going;
+        if (document.getElementById('batch')) bnote.textContent = b.keep_going
+          ? 'Then the next batch, once you have reviewed these.' : 'Stops after this batch.';
+        else bnote.textContent = b.keep_going ? 'Keep going is on: after Fill next, batches carry on by themselves.'
+          : 'Keep going is off: Cygnus stops after each batch.';
+      }).catch(function(){ keep.checked = !keep.checked; });
+  });
+  // Stop: the open forms finish, no new ones start (no page reload)
+  var stopForm = document.getElementById('stopform');
+  if (stopForm) stopForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    var btn = document.getElementById('stopbtn'); btn.disabled = true; btn.textContent = 'Stopping…';
+    fetch('/stop-batch', {method: 'POST', body: new FormData(stopForm), headers: {'Accept': 'application/json'}})
+      .then(function(r){ return r.json(); }).then(function(b){
+        document.getElementById('batchshort').textContent = 'Stopping…';
+        bnote.textContent = b.note; if (keep) keep.checked = false;
+      }).catch(function(){ btn.disabled = false; btn.textContent = '■ Stop'; });
   });
   // Fill next asks once whether it may tell you, with a desktop notification, when the batch is done
   var fillForm = document.querySelector('form.fill');
@@ -338,7 +386,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
       fetch('/batch').then(function(r){ return r.json(); }).then(function(b){
         var t = document.querySelector('#today b'); if (t) t.textContent = b.today;
         checkGoal(b.today);
-        if (b.filling) return;
+        if (b.filling) { var sh = document.getElementById('batchshort'); if (sh && b.short) sh.textContent = b.short; return; }
         clearInterval(poll);
         tell(b.note);
         if (!dirty) {
@@ -349,12 +397,13 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
           return;
         }
         document.title = '\u2713 Batch done \u00b7 Cygnus';
-        document.getElementById('batch').textContent = 'Batch done';
-        document.getElementById('batchnote').textContent = b.note;
-        document.getElementById('batchbar').hidden = false;
+        document.getElementById('batchshort').textContent = 'Batch done';
+        var sp = document.querySelector('#batch .spin'); if (sp) sp.remove();
+        var sf = document.getElementById('stopform'); if (sf) sf.hidden = true;
+        bnote.textContent = b.note; bnote.title = b.note;
         document.getElementById('batchshow').hidden = false;
       }).catch(function(){});
-    }, 4000);
+    }, 2500);
   }
   // a card linked from a message (#app12) opens and scrolls into view
   var linked = null;
@@ -363,12 +412,12 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
   // ---- keys: J/K move, A approve, O open, R reject, X job removed, S skip (focus), F focus, ? help ----
   var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-id]'));
   var cur = -1;
-  function focusCard(i, scroll){
+  function focusCard(i, scroll, unfold){
     if (!cards.length) return;
     i = Math.max(0, Math.min(cards.length - 1, i));
     if (cards[cur]) cards[cur].classList.remove('focused');
     cur = i; var c = cards[i]; c.classList.add('focused');
-    if (!c.classList.contains('open')) set(c, true);
+    if (unfold && !c.classList.contains('open')) set(c, true);
     if (scroll !== false) c.scrollIntoView({block: 'start', behavior: 'smooth'});
   }
   // after an action the next card is the one in view (the acted-on one is gone or moved)
@@ -417,8 +466,8 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
     if (k === 'f') { location.href = inFocus ? '/queue' : '/focus'; return; }
     if (k === 's' && inFocus) { var sk = document.getElementById('skip'); if (sk) location.href = sk.href; return; }
     if (!cards.length) return;
-    if (k === 'j') { focusCard(cur + 1); e.preventDefault(); }
-    else if (k === 'k') { focusCard(cur - 1); e.preventDefault(); }
+    if (k === 'j') { focusCard(cur + 1, true, true); e.preventDefault(); }
+    else if (k === 'k') { focusCard(cur - 1, true, true); e.preventDefault(); }
     else if (k === 'a') act('/approve');
     else if (k === 'o') act('/open');
     else if (k === 'r') act('/reject');

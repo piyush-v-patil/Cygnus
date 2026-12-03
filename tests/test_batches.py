@@ -154,19 +154,138 @@ def test_a_waiting_application_holds_the_next_batch(bclient):
     assert bclient.calls["runs"] == [4]
 
 
-def test_stop_after_this_batch(bclient):
+def test_keep_going_switch(bclient):
     bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
-    r = bclient.post("/stop-after", data={"csrf": bclient.csrf, "on": "1"})
-    assert r.json() == {"stop_after": True}
+    r = bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "0"})
+    assert r.json() == {"keep_going": False, "stop_after": True}
     wait_done(bclient)
     page = bclient.get("/lane/ready").text
-    assert 'id="stop-after" checked' in page
-    assert bclient.calls["runs"] == [4]
-    bclient.post("/stop-after", data={"csrf": bclient.csrf, "on": "0"})
-    bclient.get("/lane/ready")                              # unticked: it carries on
+    assert 'id="keep-going" role="switch" >' in page                # shown off, as it is
+    assert bclient.calls["runs"] == [4]                              # no next batch
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "1"})
+    bclient.get("/lane/ready")                                       # on again: it carries on
     wait_done(bclient)
     assert bclient.calls["runs"] == [4, 4]
-    assert bclient.post("/stop-after", data={"csrf": "x", "on": "1"}).status_code == 403
+    assert 'id="keep-going" role="switch" checked' in bclient.get("/lane/needs_input").text
+    assert bclient.post("/keep-going", data={"csrf": "x", "on": "1"}).status_code == 403
+    assert bclient.post("/stop-after", data={"csrf": bclient.csrf, "on": "1"}).json()["keep_going"] is False
+
+
+def test_keep_going_off_from_the_start_never_starts_a_batch_by_itself(bclient):
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "0"})
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "3"}, follow_redirects=False)
+    wait_done(bclient)
+    bclient.get("/lane/ready")
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "1"})
+    assert bclient.calls["runs"] == [3]          # turning it on later does not start one on its own
+
+
+def test_stop_button(bclient):
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "5"})
+    try:
+        page = bclient.get("/lane/ready").text
+        assert 'id="stopbtn"' in page and 'id="batchshort"' in page
+        r = bclient.post("/stop-batch", data={"csrf": bclient.csrf}, headers={"accept": "application/json"})
+        assert r.json()["stopping"] is True and bclient.ctx.stop_requested
+        assert bclient.get("/batch").json()["short"] == "Stopping…"
+    finally:
+        bclient.gate.set()
+    wait_done(bclient)
+    assert bclient.ctx.stop_requested is False                       # the next batch starts clean
+    bclient.get("/lane/ready")                                       # no automatic next batch
+    assert bclient.calls["runs"] == [5]
+    assert "Nothing is filling" in bclient.post("/stop-batch", data={"csrf": bclient.csrf}).text
+    assert bclient.post("/stop-batch", data={"csrf": "x"}).status_code == 403
+
+
+def test_stopped_batch_note():
+    assert batch_note({"ready": 2, "stopped_by_you": 3}) == (
+        "Stopped: filled 2 (2 ready, 0 need your answers, 0 stuck). 3 not started; Fill next takes them.")
+
+
+def test_short_status_while_filling(bclient):
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "5"})
+    try:
+        bclient.ctx.fill_progress = {"done": 2, "total": 5}
+        assert bclient.get("/batch").json()["short"] == "2 of 5 filled"
+    finally:
+        bclient.gate.set()
+    wait_done(bclient)
+    assert bclient.ctx.fill_progress is None
+
+
+# ---- Fill again: now, or right after the batch that is filling ---------------------
+
+@pytest.fixture
+def refills(bclient, monkeypatch):
+    """fill_many as the Fill again path calls it: records the keys, puts each on Ready."""
+    import autoapply.browser.fill as fill_mod
+    done = []
+
+    async def fake_fill_many(ctx_, keys, stats, session=None):
+        done.append(list(keys))
+        for k in keys:
+            ctx_.ledger.set_state(k, "filling")
+            ctx_.ledger.set_state(k, "ready", "filled again")
+            stats["ready"] += 1
+    monkeypatch.setattr(fill_mod, "fill_many", fake_fill_many)
+    return done
+
+
+def test_fill_again_fills_now(bclient, refills):
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    app_id = bclient.ctx.ledger.application("greenhouse:a:1")["id"]
+    r = bclient.post(f"/app/{app_id}/retry", data={"csrf": bclient.csrf, "lane": "needs_input"})
+    assert "Filling it again now" in r.text
+    b = wait_done(bclient)
+    assert refills == [["greenhouse:a:1"]] and b["note"].startswith("Filled again: 1")
+    assert bclient.ctx.ledger.get("greenhouse:a:1").state == "ready"
+    assert bclient.calls["runs"] == []                               # not a whole batch
+
+
+def test_fill_again_during_a_batch_waits_for_it(bclient, refills):
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    app_id = bclient.ctx.ledger.application("greenhouse:a:1")["id"]
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "5"})
+    try:
+        r = bclient.post(f"/app/{app_id}/retry", data={"csrf": bclient.csrf, "lane": "needs_input"})
+        assert "as soon as the batch" in r.text and refills == []
+        assert "1 to fill again next" in bclient.get("/lane/ready").text
+    finally:
+        bclient.gate.set()
+    end = time.monotonic() + 5
+    while not refills and time.monotonic() < end:
+        time.sleep(0.05)
+    wait_done(bclient)
+    assert refills == [["greenhouse:a:1"]] and bclient.calls["runs"] == [5]
+
+
+def test_answers_saved_during_a_batch_go_into_the_open_form_after_it(bclient, monkeypatch):
+    import autoapply.browser.submit as submit_mod
+    typed = []
+
+    async def fake_type(ctx_, key, entries, problems_out=None):
+        typed.append((key, [e["value"] for e in entries]))
+        return True
+    monkeypatch.setattr(submit_mod, "type_into_tab", fake_type)
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    monkeypatch.setattr(bclient.ctx, "has_live_tab", lambda k: k == "greenhouse:a:1")
+    app_id = bclient.ctx.ledger.application("greenhouse:a:1")["id"]
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "5"})
+    try:
+        r = bclient.post(f"/app/{app_id}/answers", data={"csrf": bclient.csrf, "a__id:q105": "Yes", "then": "save"})
+        assert "as soon as this batch is done" in r.text and typed == []
+    finally:
+        bclient.gate.set()
+    wait_done(bclient)
+    end = time.monotonic() + 5
+    while not typed and time.monotonic() < end:
+        time.sleep(0.05)
+    assert typed == [("greenhouse:a:1", ["Yes"])]
 
 
 def test_a_batch_that_fills_nothing_turns_automatic_batches_off(bclient, monkeypatch):
@@ -176,7 +295,7 @@ def test_a_batch_that_fills_nothing_turns_automatic_batches_off(bclient, monkeyp
     monkeypatch.setattr(pipeline, "run", empty_run)
     bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
     note = wait_done(bclient)["note"]
-    assert note.startswith("Nothing left to fill") and "Automatic batches are off" in note
+    assert note.startswith("Nothing left to fill") and "No next batch starts by itself" in note
     bclient.get("/lane/ready")
     assert bclient.calls["runs"] == [4]                     # no endless empty batches
 
@@ -194,5 +313,5 @@ def test_sent_today_counter(bclient):
         led.upsert_application(key, submitted_at=when.strftime("%Y-%m-%dT%H:%M:%SZ"))
         led.db.execute("UPDATE postings SET state=? WHERE posting_key=?", (state, key))
     page = bclient.get("/lane/ready").text
-    assert re.search(r"Sent today: <b>2</b>", page)
+    assert re.search(r"Sent today <b>2</b>", page)
     assert bclient.get("/batch").json()["today"] == 2

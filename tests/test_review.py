@@ -180,34 +180,67 @@ def test_i_submitted_it_from_ready_and_needs_input(client):
     assert [p["change"]["status"] for p in pend[-2:]] == ["applied", "applied"]
 
 
-def test_fill_again_from_the_stuck_page(client):
+def _refills(client, monkeypatch):
+    """Fill again with the browser stubbed: fill_many records the keys and leaves them as they are."""
+    import time
+
+    import autoapply.browser.fill as fill_mod
+    from autoapply import health
+    from autoapply.health import Report
+    sess = client.app.state.session
+    done = []
+
+    async def fake_fill_many(ctx_, keys, stats, session=None):
+        done.append(sorted(keys))
+
+    async def no_browser():
+        return object()
+    monkeypatch.setattr(fill_mod, "fill_many", fake_fill_many)
+    monkeypatch.setattr(health, "run_health", lambda *a, **k: Report())
+    monkeypatch.setattr(sess, "browser", no_browser)
+
+    def wait():
+        end = time.monotonic() + 5
+        while sess.filling and time.monotonic() < end:
+            time.sleep(0.02)
+        return done
+    return wait
+
+
+def test_fill_again_from_the_stuck_page(client, monkeypatch):
     from autoapply.ledger import STUCK
+    wait = _refills(client, monkeypatch)
     led = client.ctx.ledger
     for key in ("greenhouse:a:1", "greenhouse:b:2", "greenhouse:c:3"):
         needs_input_app(client.ctx, key, key.split(":")[1])
         led.upsert_application(key, lane=STUCK, stuck_reason="captcha: the page asks for a CAPTCHA")
         led.set_state(key, STUCK, "captcha")
     page = client.get("/lane/stuck").text
-    assert "Fill all again on the next run (3)" in page and page.count(">Fill again</button>") == 3
+    assert "↻ Fill all 3 again now" in page and page.count(">↻ Fill again</button>") == 3
     app_id = led.application("greenhouse:a:1")["id"]
     r = client.post(f"/app/{app_id}/retry", data={"csrf": client.csrf})
-    assert "filled again on the next" in r.text and led.get("greenhouse:a:1").state == "scored"
+    assert "Filling it again now" in r.text and led.get("greenhouse:a:1").state == "scored"
+    assert wait() == [["greenhouse:a:1"]]
     r = client.post("/retry-lane/stuck", data={"csrf": client.csrf})
-    assert "2 application(s) will be filled again" in r.text
+    assert "Filling 2 applications again now" in r.text
     assert {led.get(k).state for k in ("greenhouse:b:2", "greenhouse:c:3")} == {"scored"}
+    assert wait() == [["greenhouse:a:1"], ["greenhouse:b:2", "greenhouse:c:3"]]
 
 
-def test_fill_again_from_needs_input(client):
+def test_fill_again_from_needs_input(client, monkeypatch):
+    wait = _refills(client, monkeypatch)
     led = client.ctx.ledger
     needs_input_app(client.ctx, "greenhouse:a:1", "Acme")
     needs_input_app(client.ctx, "greenhouse:b:2", "Beta")
     page = client.get("/lane/needs_input").text
-    assert "Fill all again on the next run (2)" in page and page.count(">Fill again</button>") == 2
+    assert "↻ Fill all 2 again now" in page and page.count(">↻ Fill again</button>") == 2
     app_id = led.application("greenhouse:a:1")["id"]
     r = client.post(f"/app/{app_id}/retry", data={"csrf": client.csrf, "lane": "needs_input"}, follow_redirects=False)
     assert r.headers["location"].startswith("/lane/needs_input?") and led.get("greenhouse:a:1").state == "scored"
+    wait()
     client.post("/retry-lane/needs_input", data={"csrf": client.csrf})
     assert led.get("greenhouse:b:2").state == "scored"
+    assert wait() == [["greenhouse:a:1"], ["greenhouse:b:2"]]
     assert client.post("/retry-lane/ready", data={"csrf": client.csrf}).status_code == 404
 
 
@@ -333,6 +366,13 @@ def test_cards_collapse_and_every_button_stays_in_view(client):
     a = client.ctx.ledger.application("greenhouse:a:1")["id"]
     assert f'<div class="card st-ready" id="app{b}" data-id="{b}" data-lane="ready">' in ready   # Ready starts closed
     assert f'<div class="card st-needs_input open" id="app{a}" data-id="{a}" data-lane="needs_input">' in needs
+    from autoapply.ledger import STUCK
+    needs_input_app(client.ctx, "greenhouse:c:3", "Gamma")                  # Stuck: folded too
+    client.ctx.ledger.upsert_application("greenhouse:c:3", lane=STUCK, stuck_reason="captcha: CAPTCHA")
+    client.ctx.ledger.set_state("greenhouse:c:3", STUCK, "captcha")
+    c = client.ctx.ledger.application("greenhouse:c:3")["id"]
+    assert f'<div class="card st-stuck" id="app{c}"' in client.get("/lane/stuck").text
+    assert "sessionStorage.setItem(KEY + id" in ready                     # not remembered for next time
     for page in (ready, needs):
         assert 'class="twisty"' in page and 'data-all="open"' in page and 'data-all="close"' in page
         assert '<details class="menu">' not in page                          # nothing hidden in a menu

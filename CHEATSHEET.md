@@ -9,7 +9,9 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | Apply: fill N forms, then review them right away | `autoapply run --review --limit 10` |
 | The next batch, in the same session | **Fill next** at the top of the review page (no new health check) |
 | Keep going batch after batch | nothing: the next batch starts when Ready and Needs input are empty (or earlier: Settings → *Start the next batch*) |
-| Stop after the batch that is filling | tick **Stop after this batch** next to Fill next |
+| Stop after the batch that is filling | switch **Keep going** off, next to Fill next |
+| Stop the batch now (open forms finish, no new ones) | **■ Stop**, where Fill next was |
+| Fill one application again, now | **↻ Fill again** on its card (right after the batch, if one is filling) |
 | Open the app with no command (queue, Fill next, Settings) | the **Cygnus app** desktop icon (`autoapply shortcut --app` makes it) |
 | Only look at what's waiting (no new filling) | `autoapply review` |
 | Review fast with the keyboard | <kbd>J</kbd>/<kbd>K</kbd> move, <kbd>A</kbd> approve, <kbd>O</kbd> open form, <kbd>R</kbd> reject, <kbd>X</kbd> job removed, <kbd>?</kbd> all keys |

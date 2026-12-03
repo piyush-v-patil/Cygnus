@@ -18,11 +18,11 @@
       <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="ids" value="{{ ready_cards|map(attribute='app')|map(attribute='id')|join(',') }}">
       <button class="primary">Approve all Ready ({{ready_cards|length}})</button></form>{% endif %}
     {% if only == 'needs_input' %}
-    <form class="inline" method="post" action="/retry-lane/needs_input" onsubmit="return confirm('Fill all {{cards|length}} Needs-input applications again on the next run? Your saved answers are used; answers typed here but not saved are dropped.')">
-      <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
+    <form class="inline" method="post" action="/retry-lane/needs_input" onsubmit="return confirm('Fill all {{cards|length}} Needs-input applications again now? Your saved answers are used; answers typed here but not saved are dropped.')">
+      <input type="hidden" name="csrf" value="{{csrf}}"><button>↻ Fill all {{cards|length}} again now</button></form>
     {% elif only == 'stuck' %}
-    <form class="inline" method="post" action="/retry-lane/stuck" onsubmit="return confirm('Fill all {{cards|length}} Stuck applications again on the next run? Their current state here is dropped.')">
-      <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
+    <form class="inline" method="post" action="/retry-lane/stuck" onsubmit="return confirm('Fill all {{cards|length}} Stuck applications again now? Their current state here is dropped.')">
+      <input type="hidden" name="csrf" value="{{csrf}}"><button>↻ Fill all {{cards|length}} again now</button></form>
     {% endif %}
   </div>{% endif %}
 </div>
@@ -32,7 +32,7 @@
   <p><span class="sw c-needs_input"></span><b>Yellow: Needs your answer.</b> Questions only you may answer (work authorization, salary, start date...).
   Answer here, or all at once on the <a href="/questions">Questions</a> page; saved answers are reused on future forms.</p>
   <p><span class="sw c-stuck"></span><b>Blue: Do it by hand.</b> A CAPTCHA, login, failed upload or a changed form. <b>Open form</b>, finish it there,
-  then <b>I submitted it</b>; or <b>Fill again</b> on the next run. A taken-down job: <b>Job removed</b>.</p>
+  then <b>I submitted it</b>; or <b>Fill again</b> (it fills now, or right after the batch that is running). A taken-down job: <b>Job removed</b>.</p>
   <p class="keys"><kbd>J</kbd>/<kbd>K</kbd> next / previous card · <kbd>A</kbd> approve · <kbd>O</kbd> open form · <kbd>R</kbd> reject ·
   <kbd>X</kbd> job removed · <kbd>F</kbd> focus mode · <kbd>?</kbd> all keys</p></details>{% endif %}
 {% for c in cards %}{% include "_card.html" %}{% else %}<div class="empty">{% if filling %}Nothing to review yet: the next batch is filling and shows up here when it is done.

@@ -17,7 +17,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from ..ledger import LANES, NEEDS_INPUT, READY, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT
+from ..ledger import LANES, NEEDS_INPUT, READY, SCORED, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT
 from . import actions
 
 log = logging.getLogger(__name__)
@@ -68,11 +68,33 @@ class Session:
         self.batch_task = None
         self.bg = None                     # answers being typed into other open forms
         self.checking = False              # a health check from the Status page is running
-        # automatic batches: once you start one, the next starts when Ready and Needs input are
-        # empty, unless "Stop after this batch" is on; off again when a batch fills nothing or stops
+        # automatic batches: with "Keep going" on (your choice, shown as a switch), once you start
+        # a batch the next starts when Ready and Needs input are empty. auto_armed is the tool's
+        # part: set by Fill next, cleared when a batch fills nothing, stops, or you click Stop.
+        self.keep_going = True
         self.auto_armed = False
-        self.stop_after = False
+        self.refilling = False             # the running batch is "Fill again" (these jobs, now)
+        self.refill_queue: list[str] = []  # Fill again clicked while a batch was filling: next up
+        self.pending_typing: dict[str, list[dict]] = {}  # answers saved mid-batch, typed in after it
         self.health_ok = False             # the full health check passed once this session
+
+    @property
+    def stop_after(self) -> bool:
+        """Older name: "Stop after this batch" is Keep going switched off."""
+        return not self.keep_going
+
+    @stop_after.setter
+    def stop_after(self, on: bool) -> None:
+        self.keep_going = not on
+
+    def short_status(self) -> str:
+        """A few words for the top bar while a batch runs (its width stays the same)."""
+        if getattr(self.ctx, "stop_requested", False):
+            return "Stopping…"
+        p = getattr(self.ctx, "fill_progress", None)
+        if p and p.get("total"):
+            return f"{min(p['done'], p['total'])} of {p['total']} {'filled again' if self.refilling else 'filled'}"
+        return "Starting…" if self.refilling else "Finding jobs…"
 
     async def browser(self):
         if self.bs is not None and self.bs.closed:
@@ -218,7 +240,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
-            "stop_after": sess.stop_after, "auto_armed": sess.auto_armed, "today": today,
+            "keep_going": sess.keep_going, "auto_armed": sess.auto_armed, "today": today,
+            "batch_short": sess.short_status() if sess.filling else "", "refill_queue": len(sess.refill_queue),
             "goal": rv.daily_goal, "streak": streak(sent_by_day(ctx), rv.daily_goal) if rv.daily_goal else 0,
             "notify_ready_at": rv.notify_ready_at, "n_questions": len(question_groups()),
             "live_tabs": len(ctx.live_tabs()), **kw})
@@ -410,17 +433,22 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         msg = f"Saved. {res['still_missing']} question(s) left." if res["still_missing"] else "Saved."
         added = {k: v for k, v in (res.get("added") or {}).items() if v}
         if sess.filling:                         # saved; the browser is busy with a batch
-            if added and ctx.live_tabs():
-                msg += (" Not typed into open forms: a batch is filling (approving refills a form"
-                        " that is missing an answer).")
+            live = {k: v for k, v in added.items() if ctx.has_live_tab(k)}
+            if live:
+                queue_typing(live)
+                msg += f" Typed into {len(live)} open form(s) as soon as this batch is done (nothing is refilled)."
             if show:
                 msg += " Open the form when the batch is done."
             return msg
         from ..browser.submit import type_into_tab
         if added.get(key) and ctx.has_live_tab(key):        # this card's form first: you look at it next
+            missed: list[str] = []
             async with held():
-                if await type_into_tab(ctx, key, added[key]):
+                if await type_into_tab(ctx, key, added[key], missed):
                     msg += " Typed into its open tab."
+                elif missed:
+                    msg += (" The open form did not take " + _labels(missed) + ": put it in there by hand"
+                            " (the form is kept as it is, nothing is refilled).")
         elsewhere = {k: v for k, v in added.items() if k != key and ctx.has_live_tab(k)}
         if elsewhere:
             # the other open forms that ask the same question: typed in after this reply, so
@@ -444,6 +472,14 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         if ctx.ledger.get(key).state == READY:
             msg += " Check every field in the form, then click Approve & submit here."
         return msg
+
+    def _labels(problems: list[str]) -> str:
+        """The field names in apply_plan's problems, for a message."""
+        names = []
+        for pr in problems:
+            parts = pr.split("'")
+            names.append(f"\"{parts[1]}\"" if len(parts) > 2 else pr)
+        return ", ".join(dict.fromkeys(names)) or "an answer"
 
     def _key(app_id: int) -> str:
         a = ctx.ledger.application(app_id=app_id)
@@ -606,33 +642,20 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         clear_accounts(ctx, keys)              # a Workday sign-in that stopped gets another try
         return len(ctx.ledger.requeue_keys(keys)), len(clicked)
 
-    def _refill_msg(n: int, skipped: int, one: bool = False) -> str:
-        msg = (("It will be filled again on the next `autoapply run`." if n else "") if one else
-               f"{n} application(s) will be filled again on the next `autoapply run --review`.")
-        if skipped:
-            msg += (f" {skipped} not filled again: Submit was already clicked for "
-                    f"{'it' if one else 'them'}, so refilling could send it twice. Check, then use "
-                    "I submitted it or Submit it again.")
-        return msg.strip() or "Nothing to fill again."
-
     @app.post("/app/{app_id}/retry")
     async def retry(app_id: int, csrf: str = Form(""), lane: str = Form(STUCK)):
-        """Fill this one again from scratch on the next run (after you fixed the cause, or saved
-        answers that cover its questions)."""
+        """Fill this one again from scratch, now (after you fixed the cause, or saved answers that
+        cover its questions); right after the running batch if one is filling."""
         check_csrf(csrf)
-        key = _key(app_id)
-        async with held():
-            n, skipped = await _refill([_active(key)])
-        return _back(lane if lane in LANES else STUCK, _refill_msg(n, skipped, one=True))
+        key = _active(_key(app_id))
+        return _back(lane if lane in LANES else STUCK, await fill_again([key]))
 
     @app.post("/retry-lane/{lane}")
     async def retry_all(lane: str, csrf: str = Form("")):
         check_csrf(csrf)
         if lane not in (STUCK, NEEDS_INPUT):
             raise HTTPException(404)
-        async with held():
-            n, skipped = await _refill([a["posting_key"] for a in ctx.ledger.applications_in_lane(lane)])
-        return _back(lane, _refill_msg(n, skipped))
+        return _back(lane, await fill_again([a["posting_key"] for a in ctx.ledger.applications_in_lane(lane)]))
 
     @app.post("/app/{app_id}/gone")
     async def job_gone(app_id: int, csrf: str = Form(""), lane: str = Form(STUCK)):
@@ -847,22 +870,29 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return RedirectResponse(f"/settings?msg={quote(msg)}", 303)
 
     # ---- Fill next N: another batch in this session's browser --------------------------
+    async def _health_ok() -> bool:
+        """The full health check, once per session; the browser is already open, so it is not
+        probed again. False (with the reason in the batch note) when it failed."""
+        from ..health import run_health
+        if sess.health_ok:
+            return True
+        rep = await asyncio.to_thread(run_health, ctx, False)
+        remember_health(ctx, rep)
+        if not rep.ok:
+            sess.batch_note = f"Not filled: the health check failed ({rep.first_failure()})."
+            return False
+        sess.health_ok = True
+        return True
+
     async def _batch(n: int) -> None:
         from ..browser.fill import fill_many
-        from ..health import run_health
         from ..pipeline import run as run_pipeline
         loop = asyncio.get_running_loop()
         try:
             async with sess.lock:
-                if not sess.health_ok:
-                    # once per session; the browser is already open, so it is not probed again
-                    rep = await asyncio.to_thread(run_health, ctx, False)
-                    remember_health(ctx, rep)
-                    if not rep.ok:
-                        sess.batch_note = f"Not filled: the health check failed ({rep.first_failure()})."
-                        _auto_off()
-                        return
-                    sess.health_ok = True
+                if not await _health_ok():
+                    _auto_off()
+                    return
                 bs = await sess.browser()
 
                 def fill_in_this_session(ctx_, keys, stats):
@@ -870,30 +900,121 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
 
                 counts = await asyncio.to_thread(run_pipeline, ctx, n, False, fill_in_this_session)
             sess.batch_note = batch_note(counts)
-            if counts.get("stopped") or not batch_moved(counts):
-                _auto_off()                        # nothing left, or the budget / Simplify stopped it
+            if counts.get("stopped") or counts.get("stopped_by_you") or not batch_moved(counts):
+                _auto_off()                        # nothing left, you stopped it, or the budget / Simplify did
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
             log.exception("the batch failed")
             sess.batch_note = f"The batch stopped early ({type(e).__name__}: {str(e)[:200]})."
             _auto_off()
         finally:
-            sess.filling = False
+            _batch_over()
+
+    def queue_typing(added: dict[str, list[dict]]) -> None:
+        for k, entries in added.items():
+            if entries:
+                sess.pending_typing.setdefault(k, []).extend(entries)
+
+    async def _type_pending() -> None:
+        """The answers you saved while a batch filled, into the forms that are open now."""
+        from ..browser.submit import type_into_tab
+        todo, sess.pending_typing = sess.pending_typing, {}
+        try:
+            async with sess.lock:
+                for k, entries in todo.items():
+                    if ctx.has_live_tab(k):
+                        await type_into_tab(ctx, k, entries)
+        except Exception:  # noqa: BLE001 - Approve fills a field still empty, in place
+            log.exception("typing saved answers into open forms failed")
+
+    def _batch_over() -> None:
+        sess.filling = sess.refilling = False
+        ctx.stop_requested = False
+        ctx.fill_progress = None
+        if sess.pending_typing:                     # answers saved while this batch ran
+            sess.bg = asyncio.create_task(_type_pending())
+        if sess.refill_queue:                       # Fill again, clicked while this batch ran
+            keys, sess.refill_queue = sess.refill_queue, []
+            start_refill(keys)
 
     def _auto_off() -> None:
-        if sess.auto_armed and not sess.stop_after:
-            sess.batch_note += " Automatic batches are off; Fill next starts them again."
+        if sess.auto_armed and sess.keep_going and not getattr(ctx, "stop_requested", False):
+            sess.batch_note += " No next batch starts by itself; Fill next looks again."
         sess.auto_armed = False
 
+    def _begin() -> None:
+        sess.filling = True
+        ctx.stop_requested = False
+        ctx.fill_progress = None
+
     def start_batch(n: int) -> None:
-        sess.batch_size, sess.filling = n, True
+        sess.batch_size = n
+        _begin()
         sess.batch_note = f"Filling the next {n}..."
         sess.batch_task = asyncio.create_task(_batch(n))
+
+    async def _refill_now(keys: list[str]) -> None:
+        """Fill again: these applications, from the start, right now in this session's browser."""
+        from ..browser.fill import fill_many
+        from ..pipeline import RunStats
+        try:
+            async with sess.lock:
+                if not await _health_ok():
+                    return
+                await _refill(keys)                     # still on a card (queued meanwhile): back to scored
+                ready = [k for k in keys if (r := ctx.ledger.get(k)) is not None and r.state == SCORED]
+                if not ready:
+                    sess.batch_note = ("Nothing to fill again: they were sent, filled or removed meanwhile, or "
+                                       "wait for the next batch (their job pages are read first).")
+                    return
+                ctx.fill_progress = {"done": 0, "total": len(ready)}
+                bs = await sess.browser()
+                stats = RunStats()
+                await fill_many(ctx, ready, stats, session=bs)
+                counts = stats.as_dict()
+            sess.batch_note = batch_note(counts).replace("Batch done: filled", "Filled again:", 1)
+        except Exception as e:  # noqa: BLE001
+            log.exception("fill again failed")
+            sess.batch_note = f"Filling again stopped early ({type(e).__name__}: {str(e)[:200]})."
+        finally:
+            _batch_over()
+
+    def start_refill(keys: list[str]) -> None:
+        _begin()
+        sess.refilling = True
+        sess.batch_note = f"Filling {len(keys)} again..."
+        sess.batch_task = asyncio.create_task(_refill_now(keys))
+
+    async def fill_again(keys: list[str]) -> str:
+        """Fill these again now, or right after the batch that is filling. Returns the message."""
+        clicked = [k for k in keys if ctx.ledger.submit_clicked(k)]
+        keys = [k for k in keys if k not in clicked]
+        msg = ""
+        if keys and sess.filling:
+            sess.refill_queue += [k for k in keys if k not in sess.refill_queue]
+            msg = (f"{'It' if len(keys) == 1 else f'These {len(keys)}'} will be filled again as soon as the batch "
+                   "that is filling now is done (before any next batch).")
+        elif keys:
+            await _refill(keys)                         # off the queue at once: the card goes away now
+            ready = [k for k in keys if (r := ctx.ledger.get(k)) is not None and r.state == SCORED]
+            later = len(keys) - len(ready)
+            if ready:
+                start_refill(ready)
+                msg = (f"Filling {'it' if len(ready) == 1 else f'{len(ready)} applications'} again now in the "
+                       "tool's browser, with your saved answers. The card comes back when it is done.")
+            if later:
+                msg += (f" {later} had never been scored: the next batch reads and fills "
+                        f"{'it' if later == 1 else 'them'}.")
+        if clicked:
+            msg += (f" {len(clicked)} not filled again: Submit was already clicked for "
+                    f"{'it' if len(keys) + len(clicked) == 1 else 'them'}, so refilling could send it twice. "
+                    "Check, then use I submitted it or Submit it again.")
+        return msg.strip() or "Nothing to fill again."
 
     def maybe_auto(counts: dict) -> bool:
         """Start the next batch when the review queue is empty, or down to review.prefill_at
         (Stuck does not count)."""
         left = counts.get(READY, 0) + counts.get(NEEDS_INPUT, 0)
-        if (sess.auto_armed and not sess.stop_after and not sess.filling
+        if (sess.auto_armed and sess.keep_going and not sess.filling
                 and left <= ctx.profile.review.prefill_at):
             start_batch(sess.batch_size)
             sess.batch_note = (f"Review queue empty: filling the next {sess.batch_size}..." if not left else
@@ -901,11 +1022,35 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             return True
         return False
 
+    @app.post("/keep-going")
+    async def keep_going(csrf: str = Form(""), on: str = Form("")):
+        """The Keep going switch: on, the next batch starts by itself once the queue is empty."""
+        check_csrf(csrf)
+        sess.keep_going = on in ("1", "true", "on")
+        return JSONResponse({"keep_going": sess.keep_going, "stop_after": sess.stop_after})
+
     @app.post("/stop-after")
     async def stop_after(csrf: str = Form(""), on: str = Form("")):
+        """Older form of /keep-going (on = stop after this batch)."""
         check_csrf(csrf)
         sess.stop_after = on in ("1", "true", "on")
-        return JSONResponse({"stop_after": sess.stop_after})
+        return JSONResponse({"keep_going": sess.keep_going, "stop_after": sess.stop_after})
+
+    @app.post("/stop-batch")
+    async def stop_batch(request: Request, csrf: str = Form("")):
+        """Stop: the forms already open in the tool's browser finish, no new one starts, and no
+        next batch follows. The rest wait for the next Fill next."""
+        check_csrf(csrf)
+        if not sess.filling:
+            msg = "Nothing is filling."
+        else:
+            ctx.stop_requested = True
+            sess.auto_armed = False
+            sess.refill_queue = []
+            msg = "Stopping: the forms already open finish, no new ones start."
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"stopping": sess.filling, "note": msg})
+        return _back(READY, msg)
 
     @app.post("/fill-next")
     async def fill_next(csrf: str = Form(""), n: str = Form(""), lane: str = Form(READY)):
@@ -922,12 +1067,15 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         start_batch(size)
         sess.auto_armed = True
         return _back(lane, f"Filling the next {size} application(s) in the tool's browser. "
-                           "This page tells you when they are done.")
+                           "This page tells you when they are done."
+                           + (" Keep going is on: the next batch starts by itself when you have reviewed these."
+                              if sess.keep_going else ""))
 
     @app.get("/batch")
     async def batch_status():
         goal = ctx.profile.review.daily_goal
         return JSONResponse({"filling": sess.filling, "note": sess.batch_note, "today": sent_today(ctx),
+                             "short": sess.short_status() if sess.filling else "", "keep_going": sess.keep_going,
                              "goal": goal, "streak": streak(sent_by_day(ctx), goal) if goal else 0,
                              "counts": {ln: len(ctx.ledger.applications_in_lane(ln)) for ln in LANES}})
 
@@ -988,7 +1136,10 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             return _back(NEEDS_INPUT, "Nothing to save: no answer was filled in.")
         msg = f"Saved {answered} answer(s). {len(moved)} application(s) moved to Ready."
         live = {k: v for k, v in added.items() if v and ctx.has_live_tab(k)}
-        if live and not sess.filling:
+        if live and sess.filling:
+            queue_typing(live)
+            msg += f" They go into {len(live)} open form(s) as soon as this batch is done."
+        elif live:
             from ..browser.submit import type_into_tab
 
             async def type_all():
@@ -1103,6 +1254,9 @@ def batch_note(counts: dict) -> str:
     parts = [f"{counts.get(READY, 0)} ready", f"{counts.get(NEEDS_INPUT, 0)} need your answers",
              f"{counts.get(STUCK, 0)} stuck"]
     gone = f" {counts['closed']} removed job(s) skipped." if counts.get("closed") else ""
+    if counts.get("stopped_by_you"):
+        return (f"Stopped: filled {filled} ({', '.join(parts)}).{gone} {counts['stopped_by_you']} not started; "
+                "Fill next takes them.")
     return f"Batch done: filled {filled} ({', '.join(parts)}).{gone}"
 
 
