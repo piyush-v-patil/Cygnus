@@ -80,10 +80,13 @@ autoapply companies [pause|resume "<name>"] [--days 30]  # pause a company (30-d
 autoapply run --company "capital one" --skip-company acme  # this run: only / not these companies
 autoapply schedule install|remove|show           # Windows Task Scheduler
 autoapply shortcut [--name N] [--command "..."]  # desktop icon: PowerShell, venv on, run command typed in
+autoapply shortcut --app                         # desktop icon that opens the Cygnus app (queue, Fill next, Settings)
 autoapply health                                 # the pre-run checks on their own
 ```
 
 **Desktop shortcut.** Run `autoapply shortcut` once from your Cygnus folder with the virtual environment active (setup also offers it). It puts a **Cygnus** icon on your desktop. Clicking it opens PowerShell in that folder with the virtual environment active and `autoapply run --review --limit ` already typed at the prompt: type a number and press Enter. Nothing runs until you do. The icon opens `start-autoapply.ps1` in your profile folder, which you can edit. `--command "autoapply review"` types something else, and `--name` gives a second icon its own name.
+
+**The Cygnus app.** `autoapply shortcut --app` puts a second icon, **Cygnus app**, on your desktop. Clicking it starts `autoapply review` straight away and opens the app in your web browser. From there you can work in batches and change settings without typing commands (see [Batches: Fill next](#batches-fill-next) and [Settings page](#settings-page)). Its PowerShell window stays open while the app runs; Ctrl+C there, or closing it, ends the session. Updating Cygnus (`git pull`) updates the app too: nothing to reinstall.
 
 Global options: `--profile-dir PATH` (or `AUTOAPPLY_HOME`) and `--verbose`. Each run writes a log file to `logs\`.
 
@@ -107,6 +110,24 @@ Each application is a card. Its header always shows the company, the role, the f
 Otherwise approval **replays** the form, because filled tabs don't survive hours of waiting. Replay reopens the page, runs Simplify again, and re-applies your saved answers and Claude's answers without new Claude calls. It then checks that every planned value is present before clicking Submit. If anything differs, the application goes to Stuck with the reason.
 
 Each submission is saved under `submissions\<date>_<company>_<title>_<id>\`. The folder holds `form.png`, `after_submit.png`, `fields.json`, the resume and any cover letter, `job.txt` and `meta.json`.
+
+### Batches: Fill next
+
+The top of every page in the app has a number box and **Fill next**. Type how many (1-200) and click it: Cygnus looks at and fills the next postings in the same browser, exactly like `autoapply run --limit N`, and the page tells you when they are done. Review them, then click **Fill next** again for the next batch.
+
+- The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
+- One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into open forms after the batch, when you open the form.
+- The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
+
+### Settings page
+
+**Settings** in the app shows every setting with the value in use, grouped by what it is for, with a line on what each does. A grey *default* tag marks a built-in value that is not in your `profile.yaml` yet.
+
+- Change values and click **Save changes**. Only what you changed is written to `profile.yaml`; the previous file is kept as a dated backup (`profile.yaml.<date>.bak`), as with `autoapply setup`.
+- A value that would not load (a letter where a number goes, a cutoff over 100, a schedule time not in HH:MM) is not saved; the page says which one and why.
+- Saved settings are used from the next batch. Discord, the mailbox and the review port take effect the next time you start Cygnus. After changing the schedule, run `autoapply schedule install` once.
+- Work authorization, job sources and resumes are shown but changed with `autoapply setup preferences`, `setup sources` and `setup resumes`: setup confirms your visa answers before saving them, checks the GitHub token and reads resume files.
+- Settings cannot be saved while a batch is filling.
 
 ### Write-back to job-monitor
 

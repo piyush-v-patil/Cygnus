@@ -35,6 +35,13 @@ class Context:
     def profile(self) -> Profile:
         return self._profile or load_profile(self.paths)
 
+    def reload_profile(self) -> None:
+        """Read profile.yaml again (after the Settings page saved it): what is built from it
+        is rebuilt on next use. Discord and the mailbox keep their settings until restart."""
+        self._profile = None
+        for name in ("profile", "llm", "sources", "resumes"):
+            self.__dict__.pop(name, None)
+
     @cached_property
     def secrets(self) -> dict:
         return self._secrets if self._secrets is not None else load_secrets(self.paths)

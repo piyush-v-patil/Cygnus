@@ -61,3 +61,18 @@ def test_on_windows_it_writes_the_launcher_and_asks_powershell_for_the_icon(tmp_
     launcher = paths.root / shortcut.LAUNCHER
     assert launcher.read_bytes().startswith(b"\xef\xbb\xbf")        # BOM for Windows PowerShell
     assert "CreateShortcut" in calls[0][-1] and calls[0][0] == "powershell"
+
+
+def test_app_icon_runs_the_review_app_at_once(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shortcut.subprocess, "call", lambda argv: calls.append(argv) or 0)
+    monkeypatch.chdir(tmp_path)
+    paths = Paths(tmp_path / "p")
+    paths.ensure()
+    assert main(["--profile-dir", str(paths.root), "shortcut", "--app"]) == 0
+    script = (paths.root / shortcut.APP_LAUNCHER).read_text(encoding="utf-8-sig")
+    assert script.rstrip().endswith("autoapply review")              # run, not typed in
+    assert "Insert(" not in script
+    assert "'Cygnus app.lnk'" in calls[0][-1] and "runs autoapply review" in calls[0][-1]
+    assert not (paths.root / shortcut.LAUNCHER).exists()              # the run icon's launcher is untouched
