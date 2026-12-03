@@ -315,3 +315,57 @@ def test_sent_today_counter(bclient):
     page = bclient.get("/lane/ready").text
     assert re.search(r"Sent today <b>2</b>", page)
     assert bclient.get("/batch").json()["today"] == 2
+
+
+# ---- Keep going in a session opened with the app icon (no Fill next yet) -----------
+
+def _reject(c, key):
+    app_id = c.ctx.ledger.application(key)["id"]
+    return c.post(f"/app/{app_id}/reject", data={"csrf": c.csrf, "lane": "needs_input"})
+
+
+def test_working_through_the_queue_starts_the_next_batch_without_fill_next(bclient):
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    needs_input_app(bclient.ctx, "greenhouse:b:2", "Beta")
+    bclient.get("/lane/needs_input")
+    _reject(bclient, "greenhouse:a:1")
+    assert bclient.calls["runs"] == []                           # one still waiting for you
+    _reject(bclient, "greenhouse:b:2")                           # the queue is empty now
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [bclient.sess.batch_size]
+
+
+def test_keep_going_off_or_stop_means_working_through_the_queue_starts_nothing(bclient):
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "0"})
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    _reject(bclient, "greenhouse:a:1")
+    assert bclient.calls["runs"] == []
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "1"})
+    bclient.gate.clear()
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "2"})
+    bclient.post("/stop-batch", data={"csrf": bclient.csrf})
+    bclient.gate.set()
+    wait_done(bclient)
+    needs_input_app(bclient.ctx, "greenhouse:b:2", "Beta")
+    _reject(bclient, "greenhouse:b:2")                           # stopped: stays stopped
+    assert bclient.calls["runs"] == [2]
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "0"})
+    bclient.post("/keep-going", data={"csrf": bclient.csrf, "on": "1"})   # switched on again
+    needs_input_app(bclient.ctx, "greenhouse:c:3", "Gamma")
+    _reject(bclient, "greenhouse:c:3")
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [2, bclient.sess.batch_size]
+
+
+def test_batches_whose_jobs_miss_the_cutoff_carry_on_up_to_three_in_a_row(bclient, monkeypatch):
+    def scored_only(ctx_, limit=None, no_fill=False, fill_runner=None):
+        bclient.calls["runs"].append(limit)
+        return {"scored": 4}
+    monkeypatch.setattr(pipeline, "run", scored_only)
+    bclient.post("/fill-next", data={"csrf": bclient.csrf, "n": "4"}, follow_redirects=False)
+    for _ in range(4):
+        wait_done(bclient)
+        bclient.get("/lane/ready")                               # the page reloads when a batch is done
+    note = wait_done(bclient)["note"]
+    assert bclient.calls["runs"] == [4, 4, 4]
+    assert "3 batches in a row filled nothing" in note and "No next batch starts by itself" in note
