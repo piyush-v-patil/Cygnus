@@ -61,7 +61,7 @@ nav a.l-ready.has .badge{background:var(--accent-soft);color:var(--accent)}
 .today.done b{color:var(--st-ready)}
 .today .streak{margin-left:6px;color:var(--text)}
 .spend{font-variant-numeric:tabular-nums;flex:none}.spend b,.today b{font-variant-numeric:tabular-nums}
-.bnote{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.bnote{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}.bnote .last{opacity:.8}
 .bar2 #batchshow{height:28px;padding:0 10px;font-size:12px}
 .live{display:inline-flex;align-items:center;color:var(--muted);flex:none}
 .spin{width:14px;height:14px;border:2px solid var(--line-2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
@@ -289,7 +289,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 </div>
 <label class="switch" id="keepsw" title="On: once you have reviewed a batch, the next one starts by itself. Off: Cygnus stops after the batch that is filling.">
   <input type="checkbox" id="keep-going" role="switch" {{'checked' if keep_going}}><span class="track" aria-hidden="true"></span><span>Keep going</span></label>
-<span class="bnote" id="batchnote" role="status" title="{{batch_note}}">{% if filling %}{{ 'Then the next batch, once you have reviewed these.' if keep_going else 'Stops after this batch.' }}{% if refill_queue %} {{refill_queue}} to fill again next.{% endif %}{% elif batch_note %}{{batch_note}}{% elif keep_going and not auto_blocked %}The next batch starts by itself once you have worked through the queue.{% else %}Fill next fills applications in the tool's browser; you approve them here.{% endif %}</span>
+<span class="bnote" id="batchnote" role="status" title="{{auto_status}} {{batch_note}}">{% if filling %}{{ 'Then the next batch, once you have reviewed these.' if keep_going else 'Stops after this batch.' }}{% if refill_queue %} {{refill_queue}} to fill again next.{% endif %}{% else %}{{auto_status}}{% if batch_note %} <span class="last">· {{batch_note}}</span>{% endif %}{% endif %}</span>
 <button type="button" class="ghost" id="batchshow" onclick="location.reload()" hidden>Show them</button>
 {% if live_tabs %}<span class="live" title="Filled forms open in the tool's browser: approving one submits it as it stands"><span class="dot"></span>{{live_tabs}} open</span>{% endif %}
 <div class="counters"><span class="today{{' done' if goal and today >= goal}}" id="today" title="{{'Approved in test mode (not sent)' if test_mode else 'Applications sent'}} since midnight{{', against your daily goal' if goal}}{% if streak %} · {{streak}}-day streak{% endif %}">{{'Tested' if test_mode else 'Sent'}} today <b>{{today}}</b>{% if goal %}<span class="of">/{{goal}}</span>
@@ -338,8 +338,10 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
         keep.checked = b.keep_going;
         if (document.getElementById('batch')) bnote.textContent = b.keep_going
           ? 'Then the next batch, once you have reviewed these.' : 'Stops after this batch.';
-        else bnote.textContent = b.keep_going ? 'Keep going is on: the next batch starts once you have worked through the queue.'
-          : 'Keep going is off: Cygnus stops after each batch.';
+        else fetch('/batch').then(function(r){ return r.json(); }).then(function(s){
+          if (s.filling) { location.reload(); return; }
+          bnote.textContent = s.auto_status; bnote.title = s.auto_status + ' ' + s.note;
+        });
       }).catch(function(){ keep.checked = !keep.checked; });
   });
   // Stop: the open forms finish, no new ones start (no page reload)
@@ -528,11 +530,15 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
     try { sessionStorage.setItem('cygnus.ready', String(n)); } catch (e) {}
   }
   readyCheck({{ counts.ready if counts else 0 }});
-  if (readyAt && !document.getElementById('batch')) setInterval(function(){
-    fetch('/batch').then(function(r){ return r.json(); }).then(function(b){
-      var n = b.counts.ready || 0; readyCheck(n); badge(n + (b.counts.needs_input || 0)); checkGoal(b.today);
+  // while nothing fills: a light check every 10 s, which is also what starts the next batch when
+  // the queue was emptied without this page being redrawn; the batch row then shows it at once
+  if (!document.getElementById('batch')) setInterval(function(){
+    fetch('/batch?idle=1').then(function(r){ return r.json(); }).then(function(b){
+      var n = b.counts.ready || 0; if (readyAt) readyCheck(n); badge(n + (b.counts.needs_input || 0)); checkGoal(b.today);
+      if (b.filling && !dirty) { location.reload(); return; }
+      if (!b.filling && b.auto_status && bnote) { bnote.firstChild.textContent = b.auto_status; }
     }).catch(function(){});
-  }, 20000);
+  }, 10000);
 })();
 </script>
 </body></html>

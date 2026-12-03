@@ -76,6 +76,7 @@ class Session:
         self.keep_going = True
         self.auto_armed = False
         self.auto_blocked = False
+        self.auto_off_reason = ""          # why auto_blocked, for the batch row
         self.empty_batches = 0             # batches in a row that filled nothing (their jobs missed the cutoff)
         self.refilling = False             # the running batch is "Fill again" (these jobs, now)
         self.refill_queue: list[str] = []  # Fill again clicked while a batch was filling: next up
@@ -235,7 +236,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
     def page(request: Request, name: str, **kw):
         led = ctx.ledger
         counts = {lane: len(led.applications_in_lane(lane)) for lane in LANES}
-        maybe_auto(counts)                         # the queue you just emptied starts the next batch
+        maybe_auto()                               # the queue you just emptied starts the next batch
         rv = ctx.profile.review
         today = sent_today(ctx)
         return TEMPLATES.TemplateResponse(request, name, {
@@ -245,6 +246,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "mail_on": ctx.profile.mail.enabled,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
             "keep_going": sess.keep_going, "auto_armed": sess.auto_armed, "auto_blocked": sess.auto_blocked,
+            "auto_status": auto_status(),
             "today": today,
             "batch_short": sess.short_status() if sess.filling else "", "refill_queue": len(sess.refill_queue),
             "goal": rv.daily_goal, "streak": streak(sent_by_day(ctx), rv.daily_goal) if rv.daily_goal else 0,
@@ -902,7 +904,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         try:
             async with sess.lock:
                 if not await _health_ok():
-                    _auto_off()
+                    _auto_off("the health check failed (see Status)")
                     return
                 bs = await sess.browser()
 
@@ -914,13 +916,18 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             sess.empty_batches = 0 if batch_filled(counts) else sess.empty_batches + 1
             if sess.empty_batches >= EMPTY_BATCHES_MAX:
                 sess.batch_note += f" {EMPTY_BATCHES_MAX} batches in a row filled nothing."
-            if (counts.get("stopped") or counts.get("stopped_by_you") or not batch_moved(counts)
-                    or sess.empty_batches >= EMPTY_BATCHES_MAX):
-                _auto_off()                        # nothing left, you stopped it, or the budget / Simplify did
+            if counts.get("stopped"):              # the budget, Claude or Simplify
+                _auto_off(f"the last batch stopped ({str(counts['stopped'])[:120]})")
+            elif counts.get("stopped_by_you"):
+                _auto_off("you clicked Stop")
+            elif not batch_moved(counts):
+                _auto_off("nothing was left to fill")
+            elif sess.empty_batches >= EMPTY_BATCHES_MAX:
+                _auto_off(f"{EMPTY_BATCHES_MAX} batches in a row filled nothing")
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
             log.exception("the batch failed")
             sess.batch_note = f"The batch stopped early ({type(e).__name__}: {str(e)[:200]})."
-            _auto_off()
+            _auto_off(f"the last batch failed ({type(e).__name__})")
         finally:
             _batch_over()
 
@@ -951,11 +958,12 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             keys, sess.refill_queue = sess.refill_queue, []
             start_refill(keys)
 
-    def _auto_off() -> None:
+    def _auto_off(reason: str) -> None:
         if sess.keep_going and not getattr(ctx, "stop_requested", False):
             sess.batch_note += " No next batch starts by itself; Fill next looks again."
         sess.auto_armed = False
         sess.auto_blocked = True
+        sess.auto_off_reason = reason
 
     def _worked() -> None:
         """You are working through the queue: with Keep going on, emptying it starts the next batch
@@ -1032,12 +1040,37 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                     "Check, then use I submitted it or Submit it again.")
         return msg.strip() or "Nothing to fill again."
 
-    def maybe_auto(counts: dict) -> bool:
+    def left_to_review() -> int:
+        """Cards that hold up the next batch: Ready and Needs input. Stuck does not count, nor a
+        Ready card of a paused company (Approve all leaves it; it waits for the pause)."""
+        from ..companies import paused_in, pauses
+        active = pauses(ctx)
+        ready = [a for a in ctx.ledger.applications_in_lane(READY)
+                 if not (active and paused_in(active, (ctx.ledger.get(a["posting_key"]) or {}).get("company")))]
+        return len(ready) + len(ctx.ledger.applications_in_lane(NEEDS_INPUT))
+
+    def auto_status() -> str:
+        """What starts the next batch, in a few words for the batch row."""
+        if sess.filling:
+            return ""
+        if not sess.keep_going:
+            return "Keep going is off: Fill next starts the next batch."
+        if sess.auto_blocked:
+            return f"Automatic batches are off: {sess.auto_off_reason or 'the last batch stopped'}. Fill next starts them again."
+        left = left_to_review()
+        if left > ctx.profile.review.prefill_at:
+            return f"Next batch: once the {left} card(s) in Ready / Needs input are done."
+        if not sess.auto_armed:
+            return "Next batch: click Fill next (or approve / reject a card)."
+        return "Next batch: starting…"
+
+    def maybe_auto(counts: dict | None = None) -> bool:
         """Start the next batch when the review queue is empty, or down to review.prefill_at
-        (Stuck does not count)."""
-        left = counts.get(READY, 0) + counts.get(NEEDS_INPUT, 0)
-        if (sess.auto_armed and sess.keep_going and not sess.filling
-                and left <= ctx.profile.review.prefill_at):
+        (Stuck and paused companies' cards do not count)."""
+        if not (sess.auto_armed and sess.keep_going and not sess.filling):
+            return False
+        left = left_to_review()
+        if left <= ctx.profile.review.prefill_at:
             start_batch(sess.batch_size)
             sess.batch_note = (f"Review queue empty: filling the next {sess.batch_size}..." if not left else
                                f"{left} left to review: filling the next {sess.batch_size} meanwhile...")
@@ -1050,7 +1083,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         check_csrf(csrf)
         sess.keep_going = on in ("1", "true", "on")
         if sess.keep_going:
-            sess.auto_blocked = False              # switched on: working through the queue arms it again
+            sess.auto_blocked, sess.auto_off_reason = False, ""   # switched on: working through the queue arms it
         return JSONResponse({"keep_going": sess.keep_going, "stop_after": sess.stop_after})
 
     @app.post("/stop-after")
@@ -1070,7 +1103,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         else:
             ctx.stop_requested = True
             sess.auto_armed = False
-            sess.auto_blocked = True
+            sess.auto_blocked, sess.auto_off_reason = True, "you clicked Stop"
             sess.refill_queue = []
             msg = "Stopping: the forms already open finish, no new ones start."
         if "application/json" in request.headers.get("accept", ""):
@@ -1090,16 +1123,22 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         if not 1 <= size <= 200:
             return _back(lane, "How many to fill: a number from 1 to 200.")
         start_batch(size)
-        sess.auto_armed, sess.auto_blocked, sess.empty_batches = True, False, 0
+        sess.auto_armed, sess.auto_blocked, sess.empty_batches, sess.auto_off_reason = True, False, 0, ""
         return _back(lane, f"Filling the next {size} application(s) in the tool's browser. "
                            "This page tells you when they are done."
                            + (" Keep going is on: the next batch starts by itself when you have reviewed these."
                               if sess.keep_going else ""))
 
     @app.get("/batch")
-    async def batch_status():
+    async def batch_status(idle: str = ""):
+        """Polled by every open page. idle=1 (a page with nothing filling): also the check that
+        starts the next batch when the queue was emptied without a page being drawn after it
+        (a Fill again ended, another tab)."""
         goal = ctx.profile.review.daily_goal
+        if idle:
+            maybe_auto()
         return JSONResponse({"filling": sess.filling, "note": sess.batch_note, "today": sent_today(ctx),
+                             "auto_status": auto_status(),
                              "short": sess.short_status() if sess.filling else "", "keep_going": sess.keep_going,
                              "goal": goal, "streak": streak(sent_by_day(ctx), goal) if goal else 0,
                              "counts": {ln: len(ctx.ledger.applications_in_lane(ln)) for ln in LANES}})

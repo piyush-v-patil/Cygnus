@@ -203,3 +203,28 @@ def test_health_reports_parallel_fill(make_ctx, text, setting, ok, says):
     c = next(c for c in rep.checks if c.name == "parallel fill")
     assert c.ok is ok and says in c.message
     assert isinstance(rep, Report)
+
+
+# ---------------------------------------------- one form without Simplify --
+@pytest.mark.parametrize("n, stops", [(2, False), (3, True)])
+def test_one_form_without_simplify_does_not_stop_the_run(make_ctx, monkeypatch, n, stops):
+    """A board page where Simplify's panel does not come is that form's problem (Stuck);
+    three in a row, none filled in between, stops the run."""
+    from autoapply.browser import fill as fill_mod
+    from autoapply.browser.fill import Stuck, fill_many
+    from autoapply.pipeline import RunStats
+
+    from .test_browser import seed
+    ctx = make_ctx()
+    ctx.profile.browser.parallel_tabs = 1
+    keys = [f"greenhouse:c{i}:{i}" for i in range(n)]
+    for i, k in enumerate(keys):
+        seed(ctx, k, company=f"C{i}")
+
+    async def no_panel(ctx_, bs, key, check_consistency=True, track=None):
+        raise Stuck("simplify_missing", "Simplify widget did not appear on the form")
+    monkeypatch.setattr(fill_mod, "fill_one", no_panel)
+    stats = RunStats()
+    asyncio.run(fill_many(ctx, keys, stats, session=object()))
+    assert {ctx.ledger.get(k).state for k in keys} == {"stuck"}
+    assert ("Simplify is not usable (3 forms in a row)" in str(stats.get("stopped", ""))) is stops
