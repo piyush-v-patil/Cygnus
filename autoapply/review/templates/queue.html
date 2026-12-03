@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% block body %}
+{% if away %}<div class="flash away">☀ {{away}}</div>{% endif %}
+{% set total = counts.ready + counts.needs_input + counts.stuck %}
+<div class="toolbar">
+  <div class="chips" role="group" aria-label="Show">
+    <a href="/queue" class="chip-f{{' on' if not only}}">All <b>{{total}}</b></a>
+    <a href="/queue?only=ready" class="chip-f c-ready{{' on' if only == 'ready'}}"><i></i>Ready to send <b>{{counts.ready}}</b></a>
+    <a href="/queue?only=needs_input" class="chip-f c-needs_input{{' on' if only == 'needs_input'}}"><i></i>Needs your answer <b>{{counts.needs_input}}</b></a>
+    <a href="/queue?only=stuck" class="chip-f c-stuck{{' on' if only == 'stuck'}}"><i></i>Do it by hand <b>{{counts.stuck}}</b></a>
+  </div>
+  {% if cards %}<div class="bulk">
+    <a class="btn" href="/focus" title="One card at a time (F)">Focus mode ⏵</a>
+    <button type="button" class="ghost" data-all="open">Expand all</button>
+    <button type="button" class="ghost" data-all="close">Collapse all</button>
+    {% set ready_cards = cards|selectattr('lane', 'equalto', 'ready')|list %}
+    {% if ready_cards and only in (none, 'ready') %}
+    <form class="inline" method="post" action="/approve-all" onsubmit="return confirm('Submit all {{ready_cards|length}} Ready applications, one by one?')">
+      <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="ids" value="{{ ready_cards|map(attribute='app')|map(attribute='id')|join(',') }}">
+      <button class="primary">Approve all Ready ({{ready_cards|length}})</button></form>{% endif %}
+    {% if only == 'needs_input' %}
+    <form class="inline" method="post" action="/retry-lane/needs_input" onsubmit="return confirm('Fill all {{cards|length}} Needs-input applications again on the next run? Your saved answers are used; answers typed here but not saved are dropped.')">
+      <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
+    {% elif only == 'stuck' %}
+    <form class="inline" method="post" action="/retry-lane/stuck" onsubmit="return confirm('Fill all {{cards|length}} Stuck applications again on the next run? Their current state here is dropped.')">
+      <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
+    {% endif %}
+  </div>{% endif %}
+</div>
+{% if cards %}<details class="help-q"><summary>How the colors work · keys</summary>
+  <p><span class="sw c-ready"></span><b>Green: Ready to send.</b> The form is filled. <b>Open form to check</b> shows the real application in the tool's browser;
+  <b>Approve &amp; submit</b> sends it as it stands.</p>
+  <p><span class="sw c-needs_input"></span><b>Yellow: Needs your answer.</b> Questions only you may answer (work authorization, salary, start date...).
+  Answer here, or all at once on the <a href="/questions">Questions</a> page; saved answers are reused on future forms.</p>
+  <p><span class="sw c-stuck"></span><b>Blue: Do it by hand.</b> A CAPTCHA, login, failed upload or a changed form. <b>Open form</b>, finish it there,
+  then <b>I submitted it</b>; or <b>Fill again</b> on the next run. A taken-down job: <b>Job removed</b>.</p>
+  <p class="keys"><kbd>J</kbd>/<kbd>K</kbd> next / previous card · <kbd>A</kbd> approve · <kbd>O</kbd> open form · <kbd>R</kbd> reject ·
+  <kbd>X</kbd> job removed · <kbd>F</kbd> focus mode · <kbd>?</kbd> all keys</p></details>{% endif %}
+{% for c in cards %}{% include "_card.html" %}{% else %}<div class="empty">{% if filling %}Nothing to review yet: the next batch is filling and shows up here when it is done.
+{% elif only %}Nothing here. <a href="/queue">See everything</a>.{% else %}Nothing to review. <b>Fill next</b> (top right) fills more.{% endif %}</div>{% endfor %}
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block body %}
+<p class="intro">Every open question across your Needs-input cards, once. Answer it here and it goes into every form that asks it;
+saved answers are reused on future forms too. Forms with all their questions answered move to Ready.
+Uploads and repeated sections stay on their card.</p>
+{% if groups %}
+<form method="post" action="/questions/save" class="questions qpage">
+  <input type="hidden" name="csrf" value="{{csrf}}">
+  {% for g in groups %}<div class="q">
+    <label for="{{g.id}}">{{g.label}} <span class="why">· asked by {{g['items']|length}} form{{'s' if g['items']|length != 1}}:
+      {% for it in g['items'][:6] %}<a href="/queue?only=needs_input#app{{it.app_id}}">{{it.company}}</a>{{ ', ' if not loop.last }}{% endfor %}{% if g['items']|length > 6 %} and {{g['items']|length - 6}} more{% endif %}</span></label>
+    {% if g.options %}<select id="{{g.id}}" name="{{g.id}}"><option value="">— choose —</option>{% for o in g.options %}<option{% if o == g.suggested %} selected{% endif %}>{{o}}</option>{% endfor %}</select>
+    {% elif g.kind == 'yes_no' %}<select id="{{g.id}}" name="{{g.id}}"><option value="">— choose —</option>{% for o in ['Yes', 'No'] %}<option{% if o == g.suggested %} selected{% endif %}>{{o}}</option>{% endfor %}</select>
+    {% elif g.kind == 'long_text' %}<textarea id="{{g.id}}" name="{{g.id}}">{{g.suggested or ''}}</textarea>
+    {% elif g.kind == 'number' %}<input type="number" id="{{g.id}}" name="{{g.id}}" value="{{g.suggested or ''}}">
+    {% else %}<input type="text" id="{{g.id}}" name="{{g.id}}" value="{{g.suggested or ''}}">{% endif %}
+    {% if g['from'] %}<div class="from">pre-filled from: <b>{{g['from']}}</b> — save to accept, or change it</div>{% endif %}
+  </div>{% endfor %}
+  <div class="savebar"><span class="meta">Only the questions you fill in are saved; leave one empty to answer it later.</span>
+    <button class="primary">Save answers</button></div>
+</form>
+{% else %}<div class="empty">No open questions{% if counts.needs_input %} that can be answered here (the {{counts.needs_input}} Needs-input card{{'s' if counts.needs_input != 1}} ask for uploads or repeated sections: <a href="/queue?only=needs_input">answer on the card</a>){% endif %}.</div>{% endif %}
+{% endblock %}

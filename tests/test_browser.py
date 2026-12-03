@@ -404,3 +404,33 @@ def test_applied_day_reads_simplifys_date():
     assert applied_day("September 2, 2026") == date(2026, 9, 2)
     assert applied_day((date.today() + timedelta(days=40)).strftime("%b %d, %Y")) == date.today()
     assert applied_day("") is None and applied_day("yesterday") is None
+
+
+def test_a_removed_job_is_skipped_for_good_not_stuck(bctx):
+    _with_writeback(bctx)
+    bctx.form_url_for = lambda key: (FORMS / "gone.html").resolve().as_uri()
+    seed(bctx, GH)
+    stats = RunStats()
+    asyncio.run(fill_many(bctx, [GH], stats))
+    led = bctx.ledger
+    assert led.get(GH).state == "closed" and led.get(GH).reason == "posting_removed"
+    assert stats["closed"] == 1 and stats.get("stuck", 0) == 0
+    change = led.pending_writebacks(bctx.profile.sources[0].label)[-1]["change"]
+    assert change == {"status": "skip", "skip_reason": "posting_removed", "skipped_by": "autoapply"}
+    assert GH not in bctx.open_tabs
+
+
+def test_a_form_that_mentions_closed_jobs_is_still_a_form(bctx):
+    from autoapply.browser.fill import posting_gone
+
+    async def go():
+        async with BrowserSession(bctx) as bs:
+            page = await bs.new_page()
+            await page.set_content("<p>This role is no longer accepting referrals.</p><input type=file>")
+            with_file = await posting_gone(page)
+            await page.set_content("<h1>Job not found</h1>")
+            gone = await posting_gone(page)
+            await page.set_content("<h1>Apply</h1><input type=text name=x>")
+            plain = await posting_gone(page)
+            return with_file, gone, plain
+    assert asyncio.run(go()) == (False, True, False)

@@ -57,6 +57,33 @@ def _powershell(script: str) -> int:
     return subprocess.call(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
 
 
+def run_schedule(action: str, ctx: Context) -> tuple[bool, str]:
+    """install / remove / show from the review app: (worked, what to tell you)."""
+    sched = ctx.profile.schedule
+    if action == "install" and sched.mode == "manual":
+        return False, "The schedule is off (Settings → Schedule). Pick once or twice a day first."
+    if sys.platform != "win32":
+        return False, "Task Scheduler is Windows-only; on this computer schedule `autoapply run` with cron or launchd."
+    if action == "install":
+        script = install_script(sched.times, sys.executable, str(ctx.paths.root), sched.time_limit_hours, sched.limit)
+    elif action == "remove":
+        script = remove_script()
+    else:
+        script = show_script()
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"PowerShell did not run ({type(e).__name__})."
+    err = (r.stderr or "").strip().splitlines()
+    out = (r.stdout or "").strip() or (err[0] if err else "")
+    if action == "install" and r.returncode == 0:
+        out = (f"Overnight fill is on: {', '.join(sched.times)} every day, up to "
+               f"{sched.limit or 'all'} applications, waking the PC if it sleeps. Nothing is sent: "
+               "you approve them here.")
+    return r.returncode == 0, out or ""
+
+
 def schedule_command(action: str, ctx: Context, profile_dir: str | None) -> int:
     sched = ctx.profile.schedule
     if action == "install" and sched.mode == "manual":

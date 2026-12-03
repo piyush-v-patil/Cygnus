@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import secrets
-import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +21,11 @@ from ..ledger import LANES, NEEDS_INPUT, READY, STUCK, SUBMITTED, SUBMITTED_MANU
 from . import actions
 
 log = logging.getLogger(__name__)
-TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+_REFERER: contextvars.ContextVar[str] = contextvars.ContextVar("review_referer", default="")
+ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" '
+            'fill="#1f6feb"/><path d="M14 40c8-2 14-8 18-18 2 8 8 14 18 16-9 1-15 5-18 12-3-6-9-9-18-10z" '
+            'fill="#fff"/></svg>')
+TEMPLATES =Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 # a job source's link is only ever shown as a web link
 TEMPLATES.env.filters["web_url"] = lambda u: u if isinstance(u, str) and u.lower().startswith(("https://", "http://")) else ""
 LANE_TITLES = {READY: "Ready", NEEDS_INPUT: "Needs input", STUCK: "Stuck"}
@@ -102,6 +106,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         host = request.headers.get("host", "")
         if host not in allowed_hosts:
             return HTMLResponse("Forbidden host", status_code=403)
+        ref = request.headers.get("referer", "")
+        _REFERER.set(ref if ref.split("://", 1)[-1].split("/", 1)[0] in allowed_hosts else "")
         if request.method == "POST":
             origin = request.headers.get("origin")
             if origin and origin.split("://", 1)[-1] not in allowed_hosts:
@@ -204,25 +210,93 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         led = ctx.ledger
         counts = {lane: len(led.applications_in_lane(lane)) for lane in LANES}
         maybe_auto(counts)                         # the queue you just emptied starts the next batch
+        rv = ctx.profile.review
+        today = sent_today(ctx)
         return TEMPLATES.TemplateResponse(request, name, {
             "counts": counts, "lane_titles": LANE_TITLES, "spend": led.month_spend(),
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
-            "stop_after": sess.stop_after, "auto_armed": sess.auto_armed, "today": sent_today(ctx),
+            "stop_after": sess.stop_after, "auto_armed": sess.auto_armed, "today": today,
+            "goal": rv.daily_goal, "streak": streak(sent_by_day(ctx), rv.daily_goal) if rv.daily_goal else 0,
+            "notify_ready_at": rv.notify_ready_at, "n_questions": len(question_groups()),
             "live_tabs": len(ctx.live_tabs()), **kw})
+
+    def queue_cards(only: str | None = None) -> list[dict]:
+        """Every card waiting for you, in one list: Ready first (quick approvals), then
+        Needs input, then Stuck. `only` keeps one of them."""
+        cards = []
+        for ln in LANES:
+            if only in LANES and ln != only:
+                continue
+            for a in ctx.ledger.applications_in_lane(ln):
+                c = view(a)
+                c["lane"] = ln
+                cards.append(c)
+        return cards
+
+    def away_note() -> str | None:
+        """What a run filled before this session started (an overnight schedule, say)."""
+        import json
+        last = ctx.ledger.last_run()
+        if not last or not last.get("ended_at") or last["ended_at"] >= sess.started_at:
+            return None
+        ended = datetime.strptime(last["ended_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - ended).total_seconds() > 18 * 3600:
+            return None
+        counts = json.loads(last.get("counts_json") or "{}")
+        n = batch_filled(counts)
+        if not n:
+            return None
+        when = ended.astimezone().strftime("%H:%M")
+        return f"While you were away (run ended {when}): {n} filled — {counts.get(READY, 0)} ready, " \
+               f"{counts.get(NEEDS_INPUT, 0)} need your answers, {counts.get(STUCK, 0)} stuck."
+
+    def queue_page(request: Request, only: str | None):
+        only = only if only in LANES else None
+        return page(request, "queue.html", lane="queue", only=only, cards=queue_cards(only), away=away_note())
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
-        return RedirectResponse("/lane/ready", 303)
+        return RedirectResponse("/queue", 303)
+
+    @app.get("/queue", response_class=HTMLResponse)
+    async def queue_view(request: Request, only: str = ""):
+        return queue_page(request, only)
 
     @app.get("/lane/{lane}", response_class=HTMLResponse)
     async def lane_view(request: Request, lane: str):
+        """The queue with one kind of card (older links, and where actions land without a referrer)."""
         if lane not in LANES:
             raise HTTPException(404)
-        cards = [view(a) for a in ctx.ledger.applications_in_lane(lane)]
-        return page(request, "lane.html", lane=lane, cards=cards)
+        return queue_page(request, lane)
+
+    @app.get("/focus", response_class=HTMLResponse)
+    async def focus_view(request: Request, skip: str = ""):
+        """One card at a time, in queue order. Skip for now moves past a card without changing it."""
+        cards = queue_cards()
+        skipped = {int(x) for x in skip.split(",") if x.strip().isdigit()}
+        live_ids = {c["app"]["id"] for c in cards}
+        skipped &= live_ids                                  # drop ones that are done since
+        rest = [c for c in cards if c["app"]["id"] not in skipped]
+        card = rest[0] if rest else None
+        pos = (cards.index(card) + 1) if card else 0
+        skip_more = ",".join(str(i) for i in sorted(skipped | ({card["app"]["id"]} if card else set())))
+        return page(request, "focus.html", lane="focus", card=card, pos=pos, total=len(cards),
+                    skipped=len(skipped), skip=",".join(map(str, sorted(skipped))), skip_more=skip_more)
+
+    @app.get("/manifest.webmanifest")
+    async def manifest():
+        return JSONResponse({"name": "Cygnus", "short_name": "Cygnus", "start_url": "/queue", "display": "standalone",
+                             "background_color": "#f5f6f8", "theme_color": "#1f6feb",
+                             "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]},
+                            media_type="application/manifest+json")
+
+    @app.get("/icon.svg")
+    async def icon():
+        from fastapi.responses import Response
+        return Response(ICON_SVG, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/history", response_class=HTMLResponse)
     async def history(request: Request, q: str = ""):
@@ -248,9 +322,20 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return FileResponse(f)
 
     def _back(lane: str, msg: str, app_id: int | None = None) -> RedirectResponse:
-        from urllib.parse import quote
-        anchor = f"#app{app_id}" if app_id is not None else ""
-        return RedirectResponse(f"/lane/{lane}?msg={quote(msg)}{anchor}", 303)
+        """Back to the page the action came from (the queue, a filter of it, or Focus mode),
+        with `msg` shown on top; `/lane/<lane>` when the request names no page."""
+        from urllib.parse import parse_qs, quote, urlencode, urlsplit
+        ref = urlsplit(_REFERER.get())
+        keep = {k: v[0] for k, v in parse_qs(ref.query).items() if k in ("only", "skip") and v}
+        if ref.path in ("/queue", "/focus"):
+            base = ref.path
+        elif ref.path.startswith("/lane/") and ref.path[6:] in LANES:
+            base = ref.path
+        else:
+            base = f"/lane/{lane}"
+        query = urlencode(keep, quote_via=quote)
+        anchor = f"#app{app_id}" if app_id is not None and base != "/focus" else ""
+        return RedirectResponse(f"{base}?{query + '&' if query else ''}msg={quote(msg)}{anchor}", 303)
 
     def _lane_of(key: str) -> str:
         state = ctx.ledger.get(key).state
@@ -283,6 +368,12 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                     return f"{e}: recorded as submitted (see History), not filled again."
                 except Stuck as e:
                     tab = getattr(e, "page", None)
+                    if e.reason == "posting_gone":
+                        from ..browser.fill import record_gone
+                        record_gone(ctx, key, str(e))
+                        if tab is not None:
+                            await tab.close()
+                        return "The job was removed from the board: skipped it for good."
                     note = f"Reopened the form; finish it by hand ({e})."
                 except Exception as e:  # noqa: BLE001
                     tab = getattr(e, "page", None)
@@ -543,6 +634,18 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             n, skipped = await _refill([a["posting_key"] for a in ctx.ledger.applications_in_lane(lane)])
         return _back(lane, _refill_msg(n, skipped))
 
+    @app.post("/app/{app_id}/gone")
+    async def job_gone(app_id: int, csrf: str = Form(""), lane: str = Form(STUCK)):
+        """The job was taken down: skip it here for good and mark it skipped in the job tracker."""
+        check_csrf(csrf)
+        key = _key(app_id)
+        async with held():
+            actions.job_removed(ctx, _active(key))
+        tab, _ = ctx.take_tab(key)
+        if tab is not None:
+            await tab.close()
+        return _back(lane if lane in LANES else STUCK, "Skipped it: the job was removed.")
+
     @app.post("/app/{app_id}/giveup")
     async def giveup(app_id: int, csrf: str = Form("")):
         check_csrf(csrf)
@@ -630,8 +733,10 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "WHERE p.state IN ('submitted', 'submitted_manual') AND a.submitted_at >= ?",
             (datetime.now(timezone.utc).strftime("%Y-%m-01"),)).fetchone()[0]
         health = getattr(ctx, "last_health", None)
+        import sys
         return page(request, "status.html", lane="status", run=run, states=states, reasons=reasons,
-                    pending=pending, sent_month=sent, health=health, checking=sess.checking)
+                    pending=pending, sent_month=sent, health=health, checking=sess.checking,
+                    sched=ctx.profile.schedule, windows=sys.platform == "win32")
 
     @app.post("/status/health")
     async def status_health(csrf: str = Form("")):
@@ -750,7 +855,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
 
                 counts = await asyncio.to_thread(run_pipeline, ctx, n, False, fill_in_this_session)
             sess.batch_note = batch_note(counts)
-            if counts.get("stopped") or not batch_filled(counts):
+            if counts.get("stopped") or not batch_moved(counts):
                 _auto_off()                        # nothing left, or the budget / Simplify stopped it
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
             log.exception("the batch failed")
@@ -770,11 +875,14 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         sess.batch_task = asyncio.create_task(_batch(n))
 
     def maybe_auto(counts: dict) -> bool:
-        """Start the next batch when the review queue is empty (Stuck does not count)."""
+        """Start the next batch when the review queue is empty, or down to review.prefill_at
+        (Stuck does not count)."""
+        left = counts.get(READY, 0) + counts.get(NEEDS_INPUT, 0)
         if (sess.auto_armed and not sess.stop_after and not sess.filling
-                and not counts.get(READY) and not counts.get(NEEDS_INPUT)):
+                and left <= ctx.profile.review.prefill_at):
             start_batch(sess.batch_size)
-            sess.batch_note = f"Review queue empty: filling the next {sess.batch_size}..."
+            sess.batch_note = (f"Review queue empty: filling the next {sess.batch_size}..." if not left else
+                               f"{left} left to review: filling the next {sess.batch_size} meanwhile...")
             return True
         return False
 
@@ -803,8 +911,102 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
 
     @app.get("/batch")
     async def batch_status():
+        goal = ctx.profile.review.daily_goal
         return JSONResponse({"filling": sess.filling, "note": sess.batch_note, "today": sent_today(ctx),
+                             "goal": goal, "streak": streak(sent_by_day(ctx), goal) if goal else 0,
                              "counts": {ln: len(ctx.ledger.applications_in_lane(ln)) for ln in LANES}})
+
+    # ---- Questions: every open question, once ------------------------------------------
+    def question_groups() -> list[dict]:
+        """Needs-input questions across all cards, one entry per question (same wording and kind).
+        A question whose choices differ between forms is listed per form instead."""
+        from ..normalize import normalize_question
+        groups: dict[tuple, dict] = {}
+        for a in ctx.ledger.applications_in_lane(NEEDS_INPUT):
+            p = ctx.ledger.get(a["posting_key"])
+            for m in a.get("missing") or []:
+                if m.get("kind") in ("file", "checkbox_group") or m.get("no_bank"):
+                    continue                     # uploads and repeated sections stay on their card
+                opts = tuple(m.get("options") or ())
+                q = m.get("question") or normalize_question(m["label"])
+                gk = (q, m.get("answer_kind"), opts)
+                g = groups.setdefault(gk, {"id": f"g{len(groups)}", "label": m["label"], "kind": m.get("answer_kind"),
+                                           "field_kind": m.get("kind"), "options": list(opts), "items": []})
+                g["items"].append({"key": a["posting_key"], "field": m["key"], "app_id": a["id"],
+                                   "company": p.get("company") if p else a["posting_key"]})
+        out = sorted(groups.values(), key=lambda g: (-len(g["items"]), g["label"].lower()))
+        for g in out:                            # a pre-filled answer, as on the cards
+            first = g["items"][0]
+            app_row = ctx.ledger.application(first["key"]) or {}
+            m = next((m for m in app_row.get("missing") or [] if m["key"] == first["field"]), None)
+            if m is not None:
+                s = suggest([m], first["company"] or "", app_row.get("resume_file"))[0]
+                g["suggested"], g["from"] = s.get("suggested"), s.get("from")
+        return out
+
+    @app.get("/questions", response_class=HTMLResponse)
+    async def questions_view(request: Request):
+        return page(request, "questions.html", lane="questions", groups=question_groups())
+
+    @app.post("/questions/save")
+    async def questions_save(request: Request):
+        form = await request.form()
+        check_csrf(form.get("csrf", ""))
+        groups = {g["id"]: g for g in question_groups()}
+        led, answered, moved = ctx.ledger, 0, set()
+        added: dict[str, list] = {}
+        for gid, g in groups.items():
+            val = (form.get(gid) or "").strip()
+            if not val:
+                continue
+            answered += 1
+            for it in g["items"]:                # each form that asks it (saving the first teaches the rest)
+                if led.get(it["key"]).state != NEEDS_INPUT:
+                    continue
+                if not any(m["key"] == it["field"] for m in (led.application(it["key"]) or {}).get("missing") or []):
+                    continue                     # already filled in from an earlier save in this loop
+                res = actions.save_answers(led, ctx.answers, it["key"], {it["field"]: val})
+                moved.update(res["ready"])
+                for k, v in (res.get("added") or {}).items():
+                    added.setdefault(k, []).extend(v)
+        if not answered:
+            return _back(NEEDS_INPUT, "Nothing to save: no answer was filled in.")
+        msg = f"Saved {answered} answer(s). {len(moved)} application(s) moved to Ready."
+        live = {k: v for k, v in added.items() if v and ctx.has_live_tab(k)}
+        if live and not sess.filling:
+            from ..browser.submit import type_into_tab
+
+            async def type_all():
+                try:
+                    async with sess.lock:
+                        for k, entries in live.items():
+                            await type_into_tab(ctx, k, entries)
+                except Exception:  # noqa: BLE001 - a form that misses it is refilled on approval
+                    log.exception("typing answers into open forms failed")
+            sess.bg = asyncio.create_task(type_all())
+            msg += f" Typing them into {len(live)} open form(s) in the background."
+        from urllib.parse import quote
+        return RedirectResponse(f"/questions?msg={quote(msg)}", 303)
+
+    # ---- Overnight fill: the Windows scheduled task, from the Status page ---------------
+    @app.post("/status/schedule")
+    async def status_schedule(csrf: str = Form(""), action: str = Form("")):
+        check_csrf(csrf)
+        from urllib.parse import quote
+
+        from ..scheduler_windows import run_schedule
+        if action == "overnight":
+            from ..setup_wizard import update_profile
+            if sess.filling:
+                return RedirectResponse("/status?msg=" + quote("A batch is filling: try again when it is done."), 303)
+            update_profile(ctx.paths, {"schedule": {"mode": "daily", "times": ["06:30"], "limit": 50}})
+            ctx.reload_profile()
+            action = "install"
+        if action not in ("install", "remove"):
+            raise HTTPException(400)
+        ok, out = await asyncio.to_thread(run_schedule, action, ctx)
+        msg = (out or ("Done." if ok else "That did not work.")).strip()
+        return RedirectResponse("/status?msg=" + quote(msg[:400]), 303)
 
     return app
 
@@ -820,8 +1022,47 @@ def sent_today(ctx) -> int:
         (*states, start.strftime("%Y-%m-%dT%H:%M:%SZ"))).fetchone()[0]
 
 
+def sent_by_day(ctx, days: int = 120) -> dict:
+    """{local date: applications sent that day} for the last `days` days (test mode: approved)."""
+    from datetime import timedelta
+    states = ("would_submit",) if ctx.never_submit else ("submitted", "submitted_manual")
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = ctx.ledger.db.execute(
+        f"SELECT a.submitted_at FROM applications a JOIN postings p USING(posting_key) "
+        f"WHERE p.state IN ({','.join('?' * len(states))}) AND a.submitted_at >= ?", (*states, since)).fetchall()
+    out: dict = {}
+    for (ts,) in rows:
+        try:
+            d = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone().date()
+        except (TypeError, ValueError):
+            continue
+        out[d] = out.get(d, 0) + 1
+    return out
+
+
+def streak(by_day: dict, goal: int | None, today=None) -> int:
+    """Days in a row that reached the goal, up to today (today counts once it is reached;
+    until then the streak is the one that ended yesterday)."""
+    from datetime import timedelta
+    if not goal:
+        return 0
+    day = today or datetime.now().date()
+    if by_day.get(day, 0) < goal:
+        day -= timedelta(days=1)
+    n = 0
+    while by_day.get(day, 0) >= goal:
+        n += 1
+        day -= timedelta(days=1)
+    return n
+
+
 def batch_filled(counts: dict) -> int:
     return sum(counts.get(k, 0) for k in (READY, NEEDS_INPUT, STUCK))
+
+
+def batch_moved(counts: dict) -> bool:
+    """The batch got through postings: filled some, or found them removed - worth another one."""
+    return bool(batch_filled(counts) or counts.get("closed"))
 
 
 def remember_health(ctx, rep) -> None:
@@ -836,6 +1077,9 @@ def batch_note(counts: dict) -> str:
     filled = batch_filled(counts)
     if counts.get("stopped"):
         return f"The batch stopped: {counts['stopped']}"
+    if not filled and counts.get("closed"):
+        return (f"Nothing filled in this batch: {counts['closed']} job(s) had been removed from the board "
+                "and were skipped. The next batch takes the next ones.")
     if not filled:
         if counts.get("scored"):
             return (f"Nothing filled in this batch: none of the {counts['scored']} posting(s) scored passed "
@@ -843,7 +1087,8 @@ def batch_note(counts: dict) -> str:
         return "Nothing left to fill: every posting that fits is already filled, sent or skipped."
     parts = [f"{counts.get(READY, 0)} ready", f"{counts.get(NEEDS_INPUT, 0)} need your answers",
              f"{counts.get(STUCK, 0)} stuck"]
-    return f"Batch done: filled {filled} ({', '.join(parts)})."
+    gone = f" {counts['closed']} removed job(s) skipped." if counts.get("closed") else ""
+    return f"Batch done: filled {filled} ({', '.join(parts)}).{gone}"
 
 
 def session_cost(ctx, sess: Session) -> str:
@@ -870,7 +1115,8 @@ async def _serve(app, port: int, open_browser: bool) -> None:
     url = f"http://127.0.0.1:{port}/"
     print(f"Review queue: {url}  (Ctrl+C to end the session)")
     if open_browser:
-        asyncio.get_running_loop().call_later(1.0, webbrowser.open, url)
+        from .appwindow import open_app_window      # its own window, not one more tab
+        asyncio.get_running_loop().call_later(1.0, open_app_window, url)
     await server.serve()
 
 
@@ -901,7 +1147,7 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             from ..pipeline import time_line
             print(_summary(counts))
             sess.batch_note = batch_note(counts)
-            if counts.get("stopped") or not batch_filled(counts):
+            if counts.get("stopped") or not batch_moved(counts):
                 sess.auto_armed = False              # nothing came of it: no automatic next batch
             if counts.get("timing"):
                 print(time_line(counts["timing"]))

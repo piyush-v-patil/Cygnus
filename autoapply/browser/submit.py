@@ -368,6 +368,12 @@ async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
     except AlreadyApplied as e:
         return await record_already_applied(ctx, posting_key, e, getattr(e, "page", None))
     except Stuck as e:
+        if e.reason == "posting_gone":
+            from .fill import record_gone
+            record_gone(ctx, posting_key, str(e))
+            if getattr(e, "page", None) is not None:
+                await e.page.close()
+            return {"state": CLOSED, "detail": "the job was removed from the board, so it was skipped"}
         _stuck(ctx, posting_key, e, getattr(e, "page", None))
         return {"state": STUCK, "detail": str(e)}
     except NeedsInputError as e:
