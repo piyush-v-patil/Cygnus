@@ -411,3 +411,19 @@ def test_the_idle_page_check_starts_the_next_batch(bclient):
     assert bclient.get("/batch?idle=1").json()["filling"] is True
     wait_done(bclient)
     assert bclient.calls["runs"] == [bclient.sess.batch_size]
+
+
+def test_a_form_waiting_for_its_emailed_code_holds_the_next_batch(bclient, monkeypatch):
+    from autoapply.ledger import STUCK
+    led = bclient.ctx.ledger
+    needs_input_app(bclient.ctx, "greenhouse:a:1", "Acme")
+    led.upsert_application("greenhouse:a:1", lane=STUCK)
+    led.set_state("greenhouse:a:1", STUCK, "email_code: a code was sent to jane@example.com")
+    monkeypatch.setattr(bclient.ctx, "has_live_tab", lambda k: k == "greenhouse:a:1")
+    bclient.sess.auto_armed = True
+    assert "once the 1 card(s)" in bclient.get("/lane/stuck").text
+    assert bclient.calls["runs"] == []                   # the code goes in first
+    monkeypatch.setattr(bclient.ctx, "has_live_tab", lambda k: False)   # its form is gone: Stuck as any
+    bclient.get("/lane/stuck")
+    wait_done(bclient)
+    assert bclient.calls["runs"] == [bclient.sess.batch_size]

@@ -1042,13 +1042,19 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return msg.strip() or "Nothing to fill again."
 
     def left_to_review() -> int:
-        """Cards that hold up the next batch: Ready and Needs input. Stuck does not count, nor a
-        Ready card of a paused company (Approve all leaves it; it waits for the pause)."""
+        """Cards that hold up the next batch: Ready and Needs input, and a form open in the tool's
+        browser waiting for the one-time code from your email (the code expires; a batch would
+        keep the browser busy). Other Stuck cards do not count, nor a Ready card of a paused
+        company (Approve all leaves it; it waits for the pause)."""
         from ..companies import paused_in, pauses
         active = pauses(ctx)
         ready = [a for a in ctx.ledger.applications_in_lane(READY)
                  if not (active and paused_in(active, (ctx.ledger.get(a["posting_key"]) or {}).get("company")))]
-        return len(ready) + len(ctx.ledger.applications_in_lane(NEEDS_INPUT))
+        def code_wait(key: str) -> bool:
+            row = ctx.ledger.get(key)
+            return row is not None and str(row.reason or "").startswith("email_code") and ctx.has_live_tab(key)
+        codes = [a for a in ctx.ledger.applications_in_lane(STUCK) if code_wait(a["posting_key"])]
+        return len(ready) + len(ctx.ledger.applications_in_lane(NEEDS_INPUT)) + len(codes)
 
     def auto_status() -> str:
         """What starts the next batch, in a few words for the batch row."""
