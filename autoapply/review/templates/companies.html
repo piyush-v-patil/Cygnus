@@ -1,0 +1,57 @@
+{% extends "base.html" %}{% block body %}
+<p class="intro">A paused company's postings are still scored but not filled; the pause ends by itself on its date.
+Automatic pauses come from <a href="/settings#s-limits">Company limits</a>.</p>
+
+<section class="card plain">
+  <h2>Paused</h2>
+  {% if paused %}<table class="co-table"><tbody>
+  {% for p in paused %}<tr><td>{{p.text}}{% if p.auto %}<span class="flag warn">automatic</span>{% endif %}</td>
+    <td><form class="inline" method="post" action="/companies/resume"><input type="hidden" name="csrf" value="{{csrf}}">
+      <input type="hidden" name="name" value="{{p.name}}"><input type="hidden" name="q" value="{{q}}"><button>Resume</button></form></td></tr>{% endfor %}
+  </tbody></table>{% else %}<p class="meta">No company is paused.</p>{% endif %}
+</section>
+
+<section class="card plain">
+  <h2>Pause a company</h2>
+  <form class="pause-form" method="post" action="/companies/pause" style="margin-top:10px">
+    <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="q" value="{{q}}">
+    <label for="pause-name" class="sr">Company</label>
+    <input id="pause-name" type="text" name="name" list="co-names" placeholder="Company name" required autocomplete="off">
+    <datalist id="co-names">{% for r in rows %}<option value="{{r.name}}">{% endfor %}</datalist>
+    <label for="pause-days" class="sr">For</label>
+    <select id="pause-days" name="days">{% for d in days %}<option value="{{d}}" {{'selected' if d == 30}}>for {{d}} days</option>{% endfor %}</select>
+    <button class="primary">Pause</button>
+  </form>
+  <p class="from">Pick from the list as you type. A first word works too: “capital one” covers Capital One Financial.</p>
+</section>
+
+<section class="card plain">
+  <h2>Companies with postings waiting</h2>
+  <div class="toolbar" style="margin:10px 0 0"><input type="text" id="co-filter" value="{{q}}" placeholder="Filter by name" aria-label="Filter companies" style="max-width:300px"></div>
+  {% if rows %}<table class="co-table"><thead><tr><th>Company</th><th class="num">Waiting</th><th class="num">Sent</th><th></th></tr></thead><tbody>
+  {% for r in rows %}<tr data-name="{{r.name|lower}}"><td>{{r.name}}{% if r.paused %}<span class="flag warn">paused</span>{% endif %}</td>
+    <td class="num">{{r.waiting}}</td><td class="num">{{r.sent}}</td>
+    <td>{% if r.paused %}<form class="inline" method="post" action="/companies/resume"><input type="hidden" name="csrf" value="{{csrf}}">
+        <input type="hidden" name="name" value="{{r.pause_name}}"><input type="hidden" name="q" class="keep-q" value="{{q}}"><button title="{{r.paused}}">Resume</button></form>
+      {% else %}<form class="inline" method="post" action="/companies/pause"><input type="hidden" name="csrf" value="{{csrf}}">
+        <input type="hidden" name="name" value="{{r.name}}"><input type="hidden" name="days" value="30"><input type="hidden" name="q" class="keep-q" value="{{q}}">
+        <button class="ghost">Pause 30 days</button></form>{% endif %}</td></tr>{% endfor %}
+  </tbody></table>
+  <p class="meta" id="co-none" hidden>No company matches.</p>
+  {% else %}<p class="meta">No postings waiting yet. Fill next (or a run) reads your sources.</p>{% endif %}
+</section>
+<script>
+(function(){
+  var box = document.getElementById('co-filter'); if (!box) return;
+  function apply(){
+    var q = box.value.trim().toLowerCase(), shown = 0;
+    document.querySelectorAll('tr[data-name]').forEach(function(tr){
+      var on = !q || tr.dataset.name.indexOf(q) !== -1; tr.hidden = !on; if (on) shown++;
+    });
+    document.querySelectorAll('.keep-q').forEach(function(i){ i.value = box.value; });
+    var none = document.getElementById('co-none'); if (none) none.hidden = shown > 0;
+  }
+  box.addEventListener('input', apply); apply();
+})();
+</script>
+{% endblock %}

@@ -20,6 +20,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Apply only to some companies this run | `autoapply run --review --company "capital one" --company nvidia` |
 | Leave some companies out of this run | `autoapply run --review --skip-company "capital one, acme"` |
+| Pause or resume a company with a click | **Companies** in the review app |
 | Pause a company (its 30-day limit is reached) | `autoapply companies pause "capital one"` (add `--days 14` for another length) |
 | End a pause early (also an automatic one) | `autoapply companies resume "capital one"` |
 | See paused companies and the exact names to use | `autoapply companies` |

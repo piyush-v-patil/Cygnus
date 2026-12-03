@@ -547,6 +547,43 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             await tab.close()
         return _back(STUCK, "Gave up on it.")
 
+    # ---- Companies: pause and resume -------------------------------------------------
+    @app.get("/companies", response_class=HTMLResponse)
+    async def companies_view(request: Request, q: str = ""):
+        from ..companies import pauses, until_text
+        from ..companies_cmd import company_rows
+        active = sorted(pauses(ctx).values(), key=lambda v: v["until"])
+        return page(request, "companies.html", lane="companies", q=q, rows=company_rows(ctx),
+                    paused=[dict(v, text=until_text(v)) for v in active],
+                    days=[7, 14, 30, 60, 90])
+
+    def _to_companies(msg: str, q: str = "") -> RedirectResponse:
+        from urllib.parse import quote
+        return RedirectResponse(f"/companies?msg={quote(msg)}" + (f"&q={quote(q)}" if q else ""), 303)
+
+    @app.post("/companies/pause")
+    async def company_pause(csrf: str = Form(""), name: str = Form(""), days: str = Form("30"),
+                            q: str = Form("")):
+        check_csrf(csrf)
+        from ..companies import pause, until_text
+        name = name.strip()
+        try:
+            n = int(days)
+        except ValueError:
+            n = 0
+        if not name or not 1 <= n <= 365:
+            return _to_companies("Pick a company and how many days (1-365).", q)
+        entry = pause(ctx, name, n)
+        return _to_companies(f"{until_text(entry)}. Its postings are still scored but not filled until then.", q)
+
+    @app.post("/companies/resume")
+    async def company_resume(csrf: str = Form(""), name: str = Form(""), q: str = Form("")):
+        check_csrf(csrf)
+        from ..companies import resume
+        done = resume(ctx, name.strip())
+        return _to_companies(f"{name}: pause ended; its postings fill from the next batch." if done
+                             else f"{name} was not paused.", q)
+
     # ---- Settings: every setting, editable --------------------------------------------
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_view(request: Request):

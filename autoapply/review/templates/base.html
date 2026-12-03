@@ -156,6 +156,10 @@ details.adv>summary:hover{color:var(--text)}
 pre.ro{background:var(--subtle);border-radius:6px;padding:10px 12px;margin:10px 0 0;overflow:auto;font-size:12.5px;white-space:pre-wrap}
 .savebar{position:sticky;bottom:0;display:flex;gap:10px;justify-content:flex-end;align-items:center;padding:12px 0;background:linear-gradient(transparent,var(--bg) 30%)}
 .savebar .meta{margin-right:auto}
+.co-table td,.co-table th{vertical-align:middle}.co-table td:first-child{width:auto;color:var(--text);font-weight:500}
+.co-table td.num{width:1%;text-align:right;color:var(--muted);white-space:nowrap}.co-table td:last-child{text-align:right}
+.co-table .flag{margin-left:6px}
+.pause-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.pause-form input[type=text]{max-width:300px}.pause-form select{width:auto}
 code{font:12.5px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--subtle);padding:1px 5px;border-radius:4px;word-break:break-all}
 .empty{color:var(--muted);text-align:center;padding:56px 20px;background:var(--card);border:1px dashed var(--line);border-radius:10px}
 
@@ -174,6 +178,7 @@ code{font:12.5px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(-
 <header><h1>Cygnus</h1>
 <nav>{% for l in ['ready','needs_input','stuck'] %}<a href="/lane/{{l}}" class="l-{{l}}{{' on' if lane==l}}{{' has' if counts[l]}}">{{lane_titles[l]}}<span class="badge">{{counts[l]}}</span></a>{% endfor %}
 <a href="/history" class="{{'on' if lane=='history'}}">History</a>
+<a href="/companies" class="{{'on' if lane=='companies'}}">Companies</a>
 <a href="/settings" class="{{'on' if lane=='settings'}}">Settings</a></nav>
 <div class="top-right">
 {% if filling %}<span class="batch" id="batch" role="status"><span class="spin" aria-hidden="true"></span>{{batch_note}}</span>

@@ -59,7 +59,7 @@ Before the first run:
 
 ## Daily use
 
-The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
+In the app, **Companies** and **Settings** cover most of these. The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
 
 ```
 autoapply run [--limit N] [--no-fill] [--test]   # health → sync → filter → score → fill → queue → notify
@@ -120,6 +120,10 @@ The top of every page in the app has a number box and **Fill next**. Type how ma
 - The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
 - One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into open forms after the batch, when you open the form.
 - The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
+
+### Companies page
+
+**Companies** in the app lists the paused companies (yours and the automatic ones from *Company limits*) with a **Resume** button, and the companies with postings waiting, most first, with how many are waiting and how many you have sent. **Pause 30 days** on a row pauses that company; **Pause a company** above it takes any name (pick from the list as you type) and 7 to 90 days. The filter box narrows the list. It does the same as `autoapply companies pause|resume`, and works while a batch is filling (the batch that is running keeps the companies it started with).
 
 ### Settings page
 
