@@ -6,6 +6,7 @@ replays the form in the visible browser and clicks Submit there.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import secrets
 import webbrowser
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from ..ledger import LANES, NEEDS_INPUT, READY, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT
@@ -56,6 +57,13 @@ class Session:
         self.manual = 0
         self.csrf = secrets.token_urlsafe(24)
         self.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # "Fill next N": one batch at a time, filled in this session's browser
+        self.batch_size = 10
+        self.filling = False
+        self.batch_note = ""               # how the last batch went (or that one is running)
+        self.batch_task = None
+        self.bg = None                     # answers being typed into other open forms
+        self.health_ok = False             # the full health check passed once this session
 
     async def browser(self):
         if self.bs is not None and self.bs.closed:
@@ -94,6 +102,23 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             if origin and origin.split("://", 1)[-1] not in allowed_hosts:
                 return HTMLResponse("Forbidden origin", status_code=403)
         return await call_next(request)
+
+    class Busy(Exception):
+        """An action that needs the tool's browser, while a batch is filling there."""
+
+    @contextlib.asynccontextmanager
+    async def held():
+        if sess.filling:
+            raise Busy()
+        async with sess.lock:
+            yield
+
+    @app.exception_handler(Busy)
+    async def busy(request: Request, e: Busy):
+        ref = request.headers.get("referer", "")
+        lane = next((ln for ln in LANES if f"/lane/{ln}" in ref), READY)
+        return _back(lane, "The next batch is still filling in the tool's browser. Try again when it is done "
+                           "(the top of this page says when).")
 
     class Gone(Exception):
         """A card acted on after its application moved on (another tab, an older page)."""
@@ -178,6 +203,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled,
+            "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
             "live_tabs": len(ctx.live_tabs()), **kw})
 
     @app.get("/", response_class=HTMLResponse)
@@ -229,14 +255,14 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         from ..browser.replay import replay
         from ..browser.submit import record_already_applied
         from ..browser.workday import NeedsInputError
-        async with sess.lock:
+        async with held():
             _active(key)                               # never reopen (and refill) a sent application
             bs = await sess.browser()
             tab = ctx.open_tabs.get(key) if ctx.has_live_tab(key) else None
             note = "The form is in front in the tool's browser."
             if tab is None or tab.is_closed():
                 try:
-                    tab = await replay(ctx, bs, ctx.ledger.application(key))
+                    tab = await replay(ctx, bs, ctx.ledger.application(key), quick=True)
                     note = "Reopened and refilled the form in the tool's browser."
                 except NeedsInputError as e:
                     tab = getattr(e, "page", None)
@@ -267,7 +293,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         from ..browser import workday
         from ..browser.fill import AlreadyApplied, Stuck
         from ..browser.submit import _stuck, record_already_applied
-        async with sess.lock:
+        async with held():
             page = ctx.open_tabs[key]
             try:
                 if await workday.resume(ctx, page, key):
@@ -285,12 +311,31 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         """Type new answers into open tabs, optionally show this form; the flash message."""
         msg = f"Saved. {res['still_missing']} question(s) left." if res["still_missing"] else "Saved."
         added = {k: v for k, v in (res.get("added") or {}).items() if v}
-        if added and ctx.live_tabs():
-            from ..browser.submit import type_into_tab
-            async with sess.lock:
-                typed = [k for k, entries in added.items() if await type_into_tab(ctx, k, entries)]
-            if typed:
-                msg += f" Typed into {len(typed)} open tab(s)."
+        if sess.filling:                         # saved; the browser is busy with a batch
+            if added and ctx.live_tabs():
+                msg += (" Not typed into open forms: a batch is filling (approving refills a form"
+                        " that is missing an answer).")
+            if show:
+                msg += " Open the form when the batch is done."
+            return msg
+        from ..browser.submit import type_into_tab
+        if added.get(key) and ctx.has_live_tab(key):        # this card's form first: you look at it next
+            async with held():
+                if await type_into_tab(ctx, key, added[key]):
+                    msg += " Typed into its open tab."
+        elsewhere = {k: v for k, v in added.items() if k != key and ctx.has_live_tab(k)}
+        if elsewhere:
+            # the other open forms that ask the same question: typed in after this reply, so
+            # Save (and Save & open) does not wait for them
+            async def type_elsewhere():
+                try:
+                    async with sess.lock:
+                        for k, entries in elsewhere.items():
+                            await type_into_tab(ctx, k, entries)
+                except Exception:  # noqa: BLE001 - a form that misses it is refilled on approval
+                    log.exception("typing answers into other open forms failed")
+            sess.bg = asyncio.create_task(type_elsewhere())
+            msg += f" Typing it into {len(elsewhere)} other open form(s) in the background."
         others = [k for k in res["ready"] if k != key]
         if others:
             msg += f" {len(others)} other application(s) moved to Ready."
@@ -310,7 +355,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
 
     async def _submit(key: str, force: bool = False) -> str:
         from ..browser.submit import submit
-        async with sess.lock:
+        async with held():
             _active(key)                               # another click may have finished it meanwhile
             bs = await sess.browser()
             res = await submit(ctx, bs, key, force=force)
@@ -354,7 +399,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
     async def reject(app_id: int, csrf: str = Form(""), lane: str = Form(READY)):
         check_csrf(csrf)
         key = _key(app_id)
-        async with sess.lock:
+        async with held():
             actions.reject(ctx, _active(key))
         tab, _ = ctx.take_tab(key)
         if tab is not None:
@@ -382,7 +427,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         check_csrf(csrf)
         key = _key(app_id)
         from ..browser.submit import read_tab_answers
-        async with sess.lock:
+        async with held():
             got = await read_tab_answers(ctx, key)
         if got is None:
             return _back(NEEDS_INPUT, "That form is not open. Click Open form, answer the questions there, "
@@ -407,7 +452,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         check_csrf(csrf)
         key = _key(app_id)
         from ..browser.submit import enter_code
-        async with sess.lock:
+        async with held():
             res = await enter_code(ctx, _active(key), code)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
@@ -428,7 +473,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         clicked = (ctx.ledger.application(key) or {}).get("submit_clicked_at")
         since = (datetime.strptime(clicked, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) if clicked
                  else datetime.now(timezone.utc) - timedelta(hours=1))
-        async with sess.lock:
+        async with held():
             got = await find_code(ctx, _active(key), ctx.open_tabs[key], since, timeout_s=60)
             if not got:
                 return _back(STUCK, "No code email found (mail off, or nothing arrived yet). Type the code instead.",
@@ -446,7 +491,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         check_csrf(csrf)
         from ..browser.submit import mark_manual
         key = _key(app_id)
-        async with sess.lock:                  # no browser needed: it records, and screenshots an open tab
+        async with held():                  # no browser needed: it records, and screenshots an open tab
             await mark_manual(ctx, None, _active(key))
         sess.manual += 1
         return _back(lane if lane in LANES else STUCK, "Recorded as submitted by hand.")
@@ -478,7 +523,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         answers that cover its questions)."""
         check_csrf(csrf)
         key = _key(app_id)
-        async with sess.lock:
+        async with held():
             n, skipped = await _refill([_active(key)])
         return _back(lane if lane in LANES else STUCK, _refill_msg(n, skipped, one=True))
 
@@ -487,7 +532,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         check_csrf(csrf)
         if lane not in (STUCK, NEEDS_INPUT):
             raise HTTPException(404)
-        async with sess.lock:
+        async with held():
             n, skipped = await _refill([a["posting_key"] for a in ctx.ledger.applications_in_lane(lane)])
         return _back(lane, _refill_msg(n, skipped))
 
@@ -495,14 +540,152 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
     async def giveup(app_id: int, csrf: str = Form("")):
         check_csrf(csrf)
         key = _key(app_id)
-        async with sess.lock:
+        async with held():
             actions.give_up(ctx, _active(key))
         tab, _ = ctx.take_tab(key)
         if tab is not None:
             await tab.close()
         return _back(STUCK, "Gave up on it.")
 
+    # ---- Companies: pause and resume -------------------------------------------------
+    @app.get("/companies", response_class=HTMLResponse)
+    async def companies_view(request: Request, q: str = ""):
+        from ..companies import pauses, until_text
+        from ..companies_cmd import company_rows
+        active = sorted(pauses(ctx).values(), key=lambda v: v["until"])
+        return page(request, "companies.html", lane="companies", q=q, rows=company_rows(ctx),
+                    paused=[dict(v, text=until_text(v)) for v in active],
+                    days=[7, 14, 30, 60, 90])
+
+    def _to_companies(msg: str, q: str = "") -> RedirectResponse:
+        from urllib.parse import quote
+        return RedirectResponse(f"/companies?msg={quote(msg)}" + (f"&q={quote(q)}" if q else ""), 303)
+
+    @app.post("/companies/pause")
+    async def company_pause(csrf: str = Form(""), name: str = Form(""), days: str = Form("30"),
+                            q: str = Form("")):
+        check_csrf(csrf)
+        from ..companies import pause, until_text
+        name = name.strip()
+        try:
+            n = int(days)
+        except ValueError:
+            n = 0
+        if not name or not 1 <= n <= 365:
+            return _to_companies("Pick a company and how many days (1-365).", q)
+        entry = pause(ctx, name, n)
+        return _to_companies(f"{until_text(entry)}. Its postings are still scored but not filled until then.", q)
+
+    @app.post("/companies/resume")
+    async def company_resume(csrf: str = Form(""), name: str = Form(""), q: str = Form("")):
+        check_csrf(csrf)
+        from ..companies import resume
+        done = resume(ctx, name.strip())
+        return _to_companies(f"{name}: pause ended; its postings fill from the next batch." if done
+                             else f"{name} was not paused.", q)
+
+    # ---- Settings: every setting, editable --------------------------------------------
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_view(request: Request):
+        from ..config import read_yaml
+        from .settings_page import sections
+        given = read_yaml(ctx.paths.profile) or {}
+        return page(request, "settings.html", lane="settings", sections=sections(ctx.profile, given),
+                    profile_path=str(ctx.paths.profile))
+
+    @app.post("/settings")
+    async def settings_save(request: Request):
+        from urllib.parse import quote
+
+        from ..config import read_yaml
+        from ..setup_wizard import update_profile
+        from .settings_page import SettingsError, changes, check, restart_note
+        form = await request.form()
+        check_csrf(form.get("csrf", ""))
+        if sess.filling:
+            msg = "Not saved: a batch is filling. Save when it is done (your changes are still on the page)."
+            return RedirectResponse(f"/settings?msg={quote(msg)}", 303)
+        try:
+            partial = changes(ctx.profile, read_yaml(ctx.paths.profile) or {}, form)
+            if not partial:
+                msg = "Nothing changed."
+            else:
+                check(ctx.paths, partial)
+                backup = update_profile(ctx.paths, partial)
+                ctx.reload_profile()
+                n = sum(len(v) for v in partial.values())
+                msg = (f"Saved {n} setting(s); the next batch uses them. {backup}" + restart_note(partial))
+        except SettingsError as e:
+            msg = str(e)
+        return RedirectResponse(f"/settings?msg={quote(msg)}", 303)
+
+    # ---- Fill next N: another batch in this session's browser --------------------------
+    async def _batch(n: int) -> None:
+        from ..browser.fill import fill_many
+        from ..health import run_health
+        from ..pipeline import run as run_pipeline
+        loop = asyncio.get_running_loop()
+        try:
+            async with sess.lock:
+                if not sess.health_ok:
+                    # once per session; the browser is already open, so it is not probed again
+                    rep = await asyncio.to_thread(run_health, ctx, False)
+                    if not rep.ok:
+                        sess.batch_note = f"Not filled: the health check failed ({rep.first_failure()})."
+                        return
+                    sess.health_ok = True
+                bs = await sess.browser()
+
+                def fill_in_this_session(ctx_, keys, stats):
+                    asyncio.run_coroutine_threadsafe(fill_many(ctx_, keys, stats, session=bs), loop).result()
+
+                counts = await asyncio.to_thread(run_pipeline, ctx, n, False, fill_in_this_session)
+            sess.batch_note = batch_note(counts)
+        except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
+            log.exception("the batch failed")
+            sess.batch_note = f"The batch stopped early ({type(e).__name__}: {str(e)[:200]})."
+        finally:
+            sess.filling = False
+
+    @app.post("/fill-next")
+    async def fill_next(csrf: str = Form(""), n: str = Form(""), lane: str = Form(READY)):
+        check_csrf(csrf)
+        lane = lane if lane in LANES else READY
+        if sess.filling:
+            return _back(lane, "A batch is already filling.")
+        try:
+            size = int(n)
+        except ValueError:
+            size = 0
+        if not 1 <= size <= 200:
+            return _back(lane, "How many to fill: a number from 1 to 200.")
+        sess.batch_size, sess.filling = size, True
+        sess.batch_note = f"Filling the next {size}..."
+        sess.batch_task = asyncio.create_task(_batch(size))
+        return _back(lane, f"Filling the next {size} application(s) in the tool's browser. "
+                           "This page tells you when they are done.")
+
+    @app.get("/batch")
+    async def batch_status():
+        return JSONResponse({"filling": sess.filling, "note": sess.batch_note,
+                             "counts": {ln: len(ctx.ledger.applications_in_lane(ln)) for ln in LANES}})
+
     return app
+
+
+def batch_note(counts: dict) -> str:
+    """One line on what a batch did."""
+    filled = sum(counts.get(k, 0) for k in (READY, NEEDS_INPUT, STUCK))
+    if counts.get("stopped"):
+        return f"The batch stopped: {counts['stopped']}"
+    if not filled:
+        if counts.get("scored"):
+            return (f"Nothing filled in this batch: none of the {counts['scored']} posting(s) scored passed "
+                    "your fit cutoff (or your company limits). Fill next looks at the next ones.")
+        return "Nothing left to fill: every posting that fits is already filled, sent or skipped."
+    parts = [f"{counts.get(READY, 0)} ready", f"{counts.get(NEEDS_INPUT, 0)} need your answers",
+             f"{counts.get(STUCK, 0)} stuck"]
+    return f"Batch done: filled {filled} ({', '.join(parts)})."
 
 
 def session_cost(ctx, sess: Session) -> str:
@@ -541,6 +724,8 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
     from ..pipeline import run as run_pipeline
 
     sess = Session(ctx)
+    sess.health_ok = True                        # `autoapply run` checked it before this
+    sess.batch_size = limit or sess.batch_size
     app = create_app(ctx, sess, port)            # sets ctx.keep_tabs
 
     async def main():
@@ -556,6 +741,7 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             from ..cli import _summary
             from ..pipeline import time_line
             print(_summary(counts))
+            sess.batch_note = batch_note(counts)
             if counts.get("timing"):
                 print(time_line(counts["timing"]))
         except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed

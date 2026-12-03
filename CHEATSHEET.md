@@ -7,6 +7,8 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | I want to… | Type |
 |---|---|
 | Apply: fill N forms, then review them right away | `autoapply run --review --limit 10` |
+| The next batch, in the same session | **Fill next** at the top of the review page (no new health check) |
+| Open the app with no command (queue, Fill next, Settings) | the **Cygnus app** desktop icon (`autoapply shortcut --app` makes it) |
 | Only look at what's waiting (no new filling) | `autoapply review` |
 | Try it without sending anything | `autoapply run --review --limit 3 --test` |
 | See counts, spend, last run's time and cost | `autoapply status` |
@@ -18,6 +20,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Apply only to some companies this run | `autoapply run --review --company "capital one" --company nvidia` |
 | Leave some companies out of this run | `autoapply run --review --skip-company "capital one, acme"` |
+| Pause or resume a company with a click | **Companies** in the review app |
 | Pause a company (its 30-day limit is reached) | `autoapply companies pause "capital one"` (add `--days 14` for another length) |
 | End a pause early (also an automatic one) | `autoapply companies resume "capital one"` |
 | See paused companies and the exact names to use | `autoapply companies` |
@@ -27,6 +30,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 
 | I want to… | Type |
 |---|---|
+| See and change settings in a page | **Settings** in the review app |
 | See every setting and the value in use | `autoapply settings` |
 | Change just one part of setup | `autoapply setup <part>`: `work`, `limits`, `speed`, `mail`, `discord`, `schedule`, `fit`, `workday`, `preferences`, `sources`, `resumes`, `simplify` |
 | Answer only what a new version added | `autoapply setup new` |
@@ -62,6 +66,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Install / remove / check the Windows scheduled run | `autoapply schedule install` / `remove` / `show` |
 | (Re)make the desktop icon | `autoapply shortcut` |
+| An icon that opens the Cygnus app | `autoapply shortcut --app` |
 | An icon that types something else | `autoapply shortcut --name "Cygnus review" --command "autoapply review"` |
 
 ## Where things live

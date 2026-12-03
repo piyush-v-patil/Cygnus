@@ -59,7 +59,7 @@ Before the first run:
 
 ## Daily use
 
-The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
+In the app, **Companies** and **Settings** cover most of these. The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
 
 ```
 autoapply run [--limit N] [--no-fill] [--test]   # health → sync → filter → score → fill → queue → notify
@@ -80,10 +80,13 @@ autoapply companies [pause|resume "<name>"] [--days 30]  # pause a company (30-d
 autoapply run --company "capital one" --skip-company acme  # this run: only / not these companies
 autoapply schedule install|remove|show           # Windows Task Scheduler
 autoapply shortcut [--name N] [--command "..."]  # desktop icon: PowerShell, venv on, run command typed in
+autoapply shortcut --app                         # desktop icon that opens the Cygnus app (queue, Fill next, Settings)
 autoapply health                                 # the pre-run checks on their own
 ```
 
 **Desktop shortcut.** Run `autoapply shortcut` once from your Cygnus folder with the virtual environment active (setup also offers it). It puts a **Cygnus** icon on your desktop. Clicking it opens PowerShell in that folder with the virtual environment active and `autoapply run --review --limit ` already typed at the prompt: type a number and press Enter. Nothing runs until you do. The icon opens `start-autoapply.ps1` in your profile folder, which you can edit. `--command "autoapply review"` types something else, and `--name` gives a second icon its own name.
+
+**The Cygnus app.** `autoapply shortcut --app` puts a second icon, **Cygnus app**, on your desktop. Clicking it starts `autoapply review` straight away and opens the app in your web browser. From there you can work in batches and change settings without typing commands (see [Batches: Fill next](#batches-fill-next) and [Settings page](#settings-page)). Its PowerShell window stays open while the app runs; Ctrl+C there, or closing it, ends the session. Updating Cygnus (`git pull`) updates the app too: nothing to reinstall.
 
 Global options: `--profile-dir PATH` (or `AUTOAPPLY_HOME`) and `--verbose`. Each run writes a log file to `logs\`.
 
@@ -104,9 +107,34 @@ Each application is a card. Its header always shows the company, the role, the f
 
 **Review the live forms (`autoapply run --review`).** The run keeps each filled form open in the tool's browser (up to `browser.keep_tabs_max`, default 15) and then opens the review queue in the same session; cards with an open form show **open tab**. Approving submits that tab as it stands, so there is no refill and you can switch to the tab and change anything by hand first. What you send is what is on the page, and the saved copy records it. Answers you give in *Needs input* are typed straight into the open tab (and into any other open tab asking the same question). A tab that is gone, older than `browser.tab_max_age_min` (default 4 h), or now has an empty required field is refilled as below. Hand edits made in a tab are not added to the answer bank. Scheduled runs keep the plain `autoapply run`, which closes each form after filling. Clicking **Open form** (or **Save & open the form to check**) brings the tool's browser window to the front of your screen, above the review page, with that form's tab showing, even if the window was minimised.
 
+**Save & open is quick.** Your answer goes into this form first and the form comes to the front; other open forms that ask the same question get the answer in the background (the message says how many). A form whose tab is gone is reopened by typing in its saved fill plan, including what Simplify filled the first time, without waiting for Simplify: seconds instead of a full autofill. If the page does not match the plan, it is refilled the usual way with Simplify.
+
 Otherwise approval **replays** the form, because filled tabs don't survive hours of waiting. Replay reopens the page, runs Simplify again, and re-applies your saved answers and Claude's answers without new Claude calls. It then checks that every planned value is present before clicking Submit. If anything differs, the application goes to Stuck with the reason.
 
 Each submission is saved under `submissions\<date>_<company>_<title>_<id>\`. The folder holds `form.png`, `after_submit.png`, `fields.json`, the resume and any cover letter, `job.txt` and `meta.json`.
+
+### Batches: Fill next
+
+The top of every page in the app has a number box and **Fill next**. Type how many (1-200) and click it: Cygnus looks at and fills the next postings in the same browser, exactly like `autoapply run --limit N`, and the page tells you when they are done. Review them, then click **Fill next** again for the next batch.
+
+- The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
+- One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into open forms after the batch, when you open the form.
+- The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
+
+### Companies page
+
+**Companies** in the app lists the paused companies (yours and the automatic ones from *Company limits*) with a **Resume** button, and the companies with postings waiting, most first, with how many are waiting and how many you have sent. **Pause 30 days** on a row pauses that company; **Pause a company** above it takes any name (pick from the list as you type) and 7 to 90 days. The filter box narrows the list. It does the same as `autoapply companies pause|resume`, and works while a batch is filling (the batch that is running keeps the companies it started with).
+
+### Settings page
+
+**Settings** in the app shows every setting with the value in use, grouped by what it is for, with a line on what each does. A grey *default* tag marks a built-in value that is not in your `profile.yaml` yet.
+
+- You pick rather than type: checkboxes for tiers, roles and job sites, Yes / No / Ask me for work preferences, dropdowns for numbers and models, time pickers for the schedule. Metro areas show only when *Location* is *Only some metro areas*. Timeouts, the review port and model prices are folded under **Advanced** in their section.
+- Change values and click **Save changes**. Only what you changed is written to `profile.yaml`; the previous file is kept as a dated backup (`profile.yaml.<date>.bak`), as with `autoapply setup`.
+- A value that would not load (a letter where a number goes, a cutoff over 100, a schedule time not in HH:MM) is not saved; the page says which one and why.
+- Saved settings are used from the next batch. Discord, the mailbox and the review port take effect the next time you start Cygnus. After changing the schedule, run `autoapply schedule install` once.
+- Work authorization, job sources and resumes are shown but changed with `autoapply setup preferences`, `setup sources` and `setup resumes`: setup confirms your visa answers before saving them, checks the GitHub token and reads resume files.
+- Settings cannot be saved while a batch is filling.
 
 ### Write-back to job-monitor
 
