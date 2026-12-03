@@ -207,6 +207,11 @@ class TestingCfg(_Strict):
 
 class ReviewCfg(_Strict):
     port: int = 8765
+    daily_goal: int | None = Field(None, ge=1, le=500)       # applications a day; the header tracks it
+    # start the next batch once Ready + Needs input is down to this many (0 = when both are empty)
+    prefill_at: int = Field(0, ge=0, le=50)
+    # a desktop notification when this many applications are Ready (null = off)
+    notify_ready_at: int | None = Field(None, ge=1, le=100)
 
 
 class WorkdayCfg(_Strict):

@@ -8,10 +8,15 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 |---|---|
 | Apply: fill N forms, then review them right away | `autoapply run --review --limit 10` |
 | The next batch, in the same session | **Fill next** at the top of the review page (no new health check) |
-| Keep going batch after batch | nothing: the next batch starts when Ready and Needs input are empty |
+| Keep going batch after batch | nothing: the next batch starts when Ready and Needs input are empty (or earlier: Settings → *Start the next batch*) |
 | Stop after the batch that is filling | tick **Stop after this batch** next to Fill next |
 | Open the app with no command (queue, Fill next, Settings) | the **Cygnus app** desktop icon (`autoapply shortcut --app` makes it) |
 | Only look at what's waiting (no new filling) | `autoapply review` |
+| Review fast with the keyboard | <kbd>J</kbd>/<kbd>K</kbd> move, <kbd>A</kbd> approve, <kbd>O</kbd> open form, <kbd>R</kbd> reject, <kbd>X</kbd> job removed, <kbd>?</kbd> all keys |
+| One card at a time | **Focus mode** above the Queue (or <kbd>F</kbd>); <kbd>S</kbd> skips a card for now |
+| Answer every open question once, for all forms | **Questions** in the app |
+| Set a daily goal / start the next batch before the queue is empty | Settings → **Review & daily goal** |
+| Fill overnight, approve in the morning | Status → **Overnight fill** → Turn on (close the app at night) |
 | Try it without sending anything | `autoapply run --review --limit 3 --test` |
 | See counts, spend, last run's time and cost | **Status** in the app, or `autoapply status` |
 | Update Cygnus (new features) | `git pull`, then `autoapply setup new` |
@@ -54,6 +59,7 @@ Quick commands for the common situations. Run them in PowerShell, in this folder
 | Situation | Type |
 |---|---|
 | Fill Stuck applications again on the next run | `autoapply requeue --lane stuck` (or `needs_input`, `ready`, `all`) |
+| The job posting was taken down | **Job removed** on its card (skips it here and in job-monitor; Give up only hides it here) |
 | After a test run: let test-approved jobs be applied for real | `autoapply requeue --lane tested` |
 | Check that everything is set up right | **Check again** on the app's Status page, or `autoapply health` |
 | Simplify logged out / its profile needs a fix | `autoapply browser` |

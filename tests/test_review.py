@@ -1,6 +1,5 @@
 """Review UI (§10): lanes, answers learning + propagation, reject, guards, approve."""
 import asyncio
-import re
 from pathlib import Path
 
 import pytest
@@ -69,7 +68,8 @@ def test_lanes_render_with_badges_and_sources(client):
     r = client.get("/lane/needs_input")
     assert r.status_code == 200
     assert "Acme — Backend Engineer" in r.text and Q in r.text
-    assert re.search(r"Needs input<span class=\"badge\">1</span>", r.text)
+    assert '<span class="m-needs_input" title="Needs input">1</span>' in r.text       # the Queue tab's yellow count
+    assert 'class="card st-needs_input open"' in r.text and "Needs your answer" in r.text
     assert "Claude spend this month" in r.text
     assert client.get("/lane/ready").text.count('class="card"') == 0
     assert client.get("/history").status_code == 200
@@ -170,7 +170,7 @@ def test_i_submitted_it_from_ready_and_needs_input(client):
     save_answers(client.ctx.ledger, client.ctx.answers, "greenhouse:a:1", {"id:q105": "Yes"})
     assert client.ctx.ledger.get("greenhouse:a:1").state == READY
     page = client.get("/lane/ready").text
-    assert page.count("I submitted it") == 1
+    assert page.count(">I submitted it</button>") == 1
     for key, lane in (("greenhouse:a:1", "ready"), ("greenhouse:b:2", "needs_input")):
         app_id = client.ctx.ledger.application(key)["id"]
         r = client.post(f"/app/{app_id}/manual", data={"csrf": client.csrf, "lane": lane}, follow_redirects=False)
@@ -219,7 +219,7 @@ def test_stale_card_actions_change_nothing(client):
     led.upsert_application("greenhouse:a:1", submission_dir="sent-folder")
     led.set_state("greenhouse:a:1", SUBMITTED)                    # sent from another tab meanwhile
     app_id = led.application("greenhouse:a:1")["id"]
-    for route in ("manual", "reject", "giveup", "retry", "open", "approve"):
+    for route in ("manual", "reject", "giveup", "gone", "retry", "open", "approve"):
         r = client.post(f"/app/{app_id}/{route}", data={"csrf": client.csrf}, follow_redirects=False)
         assert r.status_code == 303, route
         assert "already%20submitted" in r.headers["location"], route
@@ -331,8 +331,8 @@ def test_cards_collapse_and_every_button_stays_in_view(client):
     needs = client.get("/lane/needs_input").text
     b = client.ctx.ledger.application("greenhouse:b:2")["id"]
     a = client.ctx.ledger.application("greenhouse:a:1")["id"]
-    assert f'<div class="card" id="app{b}" data-id="{b}">' in ready              # Ready starts closed
-    assert f'<div class="card open" id="app{a}" data-id="{a}">' in needs         # questions start open
+    assert f'<div class="card st-ready" id="app{b}" data-id="{b}" data-lane="ready">' in ready   # Ready starts closed
+    assert f'<div class="card st-needs_input open" id="app{a}" data-id="{a}" data-lane="needs_input">' in needs
     for page in (ready, needs):
         assert 'class="twisty"' in page and 'data-all="open"' in page and 'data-all="close"' in page
         assert '<details class="menu">' not in page                          # nothing hidden in a menu
@@ -342,3 +342,35 @@ def test_cards_collapse_and_every_button_stays_in_view(client):
             bar.split('class="inline end"', 1)[1].count("<button") == 1             # Reject last, set apart
     bar = ready.split('<div class="card-actions">', 1)[1]
     assert bar.index('class="primary">Approve &amp; submit') < bar.index(">Open form to check<")   # main first
+
+
+def test_job_removed_skips_it_here_and_in_the_tracker(client):
+    from autoapply.ledger import STUCK
+    led = client.ctx.ledger
+    needs_input_app(client.ctx, "greenhouse:a:1", "Acme")
+    led.upsert_application("greenhouse:a:1", lane=STUCK, stuck_reason="posting_gone: Workday says the posting is gone")
+    led.set_state("greenhouse:a:1", STUCK, "posting_gone")
+    page = client.get("/lane/stuck").text
+    assert ">Job removed</button>" in page and 'class="primary" title="The posting was taken down' in page
+    app_id = led.application("greenhouse:a:1")["id"]
+    r = client.post(f"/app/{app_id}/gone", data={"csrf": client.csrf, "lane": "stuck"}, follow_redirects=False)
+    assert r.status_code == 303 and "the%20job%20was%20removed" in r.headers["location"]
+    assert led.get("greenhouse:a:1").state == "closed" and led.get("greenhouse:a:1").reason == "posting_removed"
+    pend = led.pending_writebacks(client.ctx.profile.sources[0].label)
+    assert pend[-1]["change"] == {"status": "skip", "skip_reason": "posting_removed", "skipped_by": "autoapply"}
+    assert client.get("/lane/stuck").text.count('class="card"') == 0
+
+
+def test_job_removed_on_a_needs_input_card(client):
+    needs_input_app(client.ctx, "greenhouse:a:1", "Acme")
+    assert ">Job removed</button>" in client.get("/lane/needs_input").text
+    app_id = client.ctx.ledger.application("greenhouse:a:1")["id"]
+    client.post(f"/app/{app_id}/gone", data={"csrf": client.csrf, "lane": "needs_input"})
+    assert client.ctx.ledger.get("greenhouse:a:1").state == "closed"
+
+
+def test_a_batch_of_removed_jobs_keeps_the_batches_going():
+    from autoapply.review.server import batch_moved, batch_note
+    assert batch_moved({"closed": 3}) and not batch_moved({})
+    assert "3 job(s) had been removed" in batch_note({"closed": 3})
+    assert batch_note({"ready": 2, "closed": 1}).endswith("1 removed job(s) skipped.")

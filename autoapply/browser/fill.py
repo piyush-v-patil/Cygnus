@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..ats import application_url, form_hints, parse_key
 from ..config import Profile
-from ..ledger import ERROR, FILLING, NEEDS_INPUT, READY, SCORED, STUCK
+from ..ledger import CLOSED, ERROR, FILLING, NEEDS_INPUT, READY, SCORED, STUCK
 from ..llm import BudgetExceeded, LLMError, LLMUnavailable
 from ..llm.answer import answer_fields
 from ..llm.cover_letter import render_pdf, write_cover_letter
@@ -199,6 +199,25 @@ async def detect_blockers(page) -> str | None:
 
 
 # ------------------------------------------------------------- one form --
+# what boards show for a removed job; checked only on a page with no file field
+# (every application form has one for the resume), so a form that merely says these words is safe
+GONE_TEXT = re.compile(r"(doesn.t|does not) exist|no longer (available|accepting|open|posted|active)"
+                       r"|(position|job|role) (has been|is) (filled|closed)|job (is )?(closed|not found)"
+                       r"|page not found|couldn.t find (anything|that job|the job|this job)", re.I)
+
+
+async def posting_gone(page) -> bool:
+    """True when the page is a job board's "this job is gone" page, not a form."""
+    with contextlib.suppress(Exception):
+        if await page.locator("input[type=file]").count():
+            return False
+        if "error=true" in page.url:              # Greenhouse sends a closed job to the board list
+            return True
+        text = await page.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''")
+        return bool(GONE_TEXT.search(text or ""))
+    return False
+
+
 def form_url(ctx, posting_key: str) -> str:
     override = getattr(ctx, "form_url_for", None)
     return override(posting_key) if override else application_url(parse_key(posting_key))
@@ -217,6 +236,8 @@ async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
         await page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:  # noqa: BLE001 - networkidle never settling is normal on some boards
         pass
+    if await posting_gone(page):
+        raise Stuck("posting_gone", "the job board says the posting is no longer there")
     if not await page.locator("input, textarea, select").count():
         raise Stuck("form_not_found", "no form fields on the application page")
     blocker = await detect_blockers(page)
@@ -581,6 +602,16 @@ def record_stuck(ctx, key: str, reason: str, stats, resume_file: str | None = No
     stats[STUCK] += 1
 
 
+def record_gone(ctx, key: str, detail: str, stats=None) -> None:
+    """The job was taken down: close it here and mark it skipped in the job tracker."""
+    from ..writeback import skip_change
+    ctx.ledger.set_state(key, CLOSED, "posting_removed", detail[:300])
+    if stats is not None:
+        stats["closed"] += 1
+    if ctx.writeback is not None:
+        ctx.writeback.queue(key, skip_change("posting_removed"))
+
+
 # --------------------------------------------------------- worker pool --
 async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
     from .launch import BrowserSession
@@ -644,6 +675,10 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             stats["already_applied"] += 1
         except Stuck as e:
             page = getattr(e, "page", None)
+            if e.reason == "posting_gone":         # nothing to fill: skip it for good, not Stuck
+                log.info("    -> Job removed, skipped: %s", e)
+                record_gone(ctx, key, str(e), stats)
+                return
             log.info("    -> Stuck: %s", e)
             record_stuck(ctx, key, str(e), stats, screenshot=await _shot(ctx, page, key))
             if not state["probe_done"] and e.reason.startswith("simplify"):

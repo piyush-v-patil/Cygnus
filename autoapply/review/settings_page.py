@@ -36,7 +36,7 @@ SECTIONS: dict[str, tuple[str, str]] = {
                         "(`autoapply mail login` saves the app password)."),
     "workday": ("Workday", "Applying on Workday (`autoapply workday login` saves the login)."),
     "testing": ("Testing", ""),
-    "review": ("Review page", ""),
+    "review": ("Review & daily goal", "Your daily goal, when the next batch starts, and when to tell you."),
 }
 # shown, not edited here: (title, the command that changes it)
 READ_ONLY: dict[str, tuple[str, str]] = {
@@ -86,6 +86,10 @@ def _options() -> dict[str, dict]:
         "schedule.time_limit_hours": {h: f"{h} h" for h in (1, 2, 3, 4)},
         "schedule.limit": {None: "No limit", **n([10, 20, 30, 50, 75, 100])},
         "notifications.needs_input_ping": {"immediate": "A message for each", "summary_only": "Only in the run summary"},
+        "review.daily_goal": {None: "No goal", **{v: f"{v} a day" for v in (5, 10, 15, 20, 25, 30, 40, 50, 75, 100)}},
+        "review.prefill_at": {0: "When Ready and Needs input are empty",
+                              **{v: f"When {v} or fewer are left" for v in (2, 3, 5, 8, 10)}},
+        "review.notify_ready_at": {None: "Off", **{v: f"When {v} are Ready" for v in (1, 3, 5, 10, 15, 20)}},
     }
 NEEDS_RESTART = {"review.port", "notifications.discord", "notifications.needs_input_ping",
                  "notifications.ping_group_threshold", "mail.enabled", "mail.imap_host"}
@@ -133,6 +137,11 @@ HELP: dict[str, str] = {
     "notifications.ping_group_threshold": "More Needs-input applications than this in a run go in one message.",
     "testing.never_submit": "Never click Submit, in every run and review (like --test).",
     "review.port": "Port of this page on your PC.",
+    "review.daily_goal": "Applications to send each day. The header shows how far you are, and your streak "
+                         "of days that reached it.",
+    "review.prefill_at": "When the next automatic batch starts. Starting before the queue is empty keeps "
+                         "something to review, but Approve waits while a batch fills.",
+    "review.notify_ready_at": "A desktop notification (and chime) once this many applications are Ready.",
     "workday.create_accounts": "Create the Workday account with your login when a company refuses it.",
     "workday.after_create_wait_s": "Seconds to wait after creating an account before signing in.",
     "mail.enabled": "Read security codes and Workday links from your mailbox.",
@@ -186,7 +195,8 @@ LABELS = {"ats_allowed": "Job sites", "per_company_cap": "Most ever per company"
           "per_company_per_run": "Per company, per run", "company_max": "Pause a company after",
           "company_days": "Within", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once",
           "parallel_calls": "Scoring calls at once", "only_resume_employers": "Only resume employers",
-          "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff"}
+          "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff",
+          "daily_goal": "Daily goal", "prefill_at": "Start the next batch", "notify_ready_at": "Tell me"}
 
 
 def _label(name: str) -> str:

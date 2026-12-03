@@ -1,8 +1,8 @@
 {% extends "base.html" %}{% block body %}
 <div class="tiles">
-  <a class="tile" href="/lane/ready"><span class="k">Ready</span><b>{{counts.ready}}</b></a>
-  <a class="tile" href="/lane/needs_input"><span class="k">Needs input</span><b>{{counts.needs_input}}</b></a>
-  <a class="tile" href="/lane/stuck"><span class="k">Stuck</span><b>{{counts.stuck}}</b></a>
+  <a class="tile" href="/queue?only=ready"><span class="k">Ready</span><b>{{counts.ready}}</b></a>
+  <a class="tile" href="/queue?only=needs_input"><span class="k">Needs input</span><b>{{counts.needs_input}}</b></a>
+  <a class="tile" href="/queue?only=stuck"><span class="k">Stuck</span><b>{{counts.stuck}}</b></a>
   <a class="tile" href="/history"><span class="k">Sent this month</span><b>{{sent_month}}</b></a>
   <div class="tile"><span class="k">Claude spend this month</span><b>${{ '%.2f' % spend }}</b>
     <span class="meter" role="img" aria-label="{{ (100 * spend / budget)|round|int if budget else 0 }}% of the budget"><span style="width:{{ [100 * spend / budget if budget else 0, 100]|min }}%"></span></span>
@@ -20,6 +20,27 @@
   </tbody></table>
   {% else %}<p class="meta">Not checked in this session yet.</p>{% endif %}
   <p class="from">Checks your profile, resumes, Claude key and budget, GitHub, Discord, mail and job sources. It does not open a second browser.</p>
+</section>
+
+<section class="card plain" id="overnight">
+  <div class="sec-head"><h2>Overnight fill</h2></div>
+  <p class="meta">{% if sched.mode == 'manual' %}Off. Turn it on and the PC fills applications while you sleep (waking it if needed);
+    nothing is sent, so the morning starts with a full queue to approve.
+    {% else %}{{ 'Once' if sched.mode == 'daily' else 'Twice' }} a day at {{ sched.times|join(' and ') }}, up to {{ sched.limit or 'all' }} applications each time.
+    Nothing is sent: you approve them here.{% endif %}</p>
+  {% if windows %}<div class="actions">
+    {% if sched.mode == 'manual' %}
+    <form method="post" action="/status/schedule"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="overnight">
+      <button class="primary" title="Sets Schedule to once a day at 06:30, 50 applications, and registers it with Windows">Turn on: every day at 06:30, 50 applications</button></form>
+    {% else %}
+    <form method="post" action="/status/schedule"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="install">
+      <button class="primary">Install / update the schedule in Windows</button></form>
+    <form method="post" action="/status/schedule" onsubmit="return confirm('Remove the scheduled fill from Windows?')"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="action" value="remove">
+      <button class="danger">Remove it</button></form>
+    {% endif %}
+    <a class="btn" href="/settings#s-schedule">Change times and size</a></div>
+  {% else %}<p class="from">The schedule uses Windows Task Scheduler, so it is set up on your Windows PC (here: run <code>autoapply run</code> with cron).</p>{% endif %}
+  <p class="from">After changing the times in Settings, click Install / update so Windows picks them up. The PC must be on or asleep (not shut down), and you signed in. Close the Cygnus app at night: while it is open the scheduled fill is skipped.</p>
 </section>
 
 <section class="card plain">
