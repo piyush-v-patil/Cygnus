@@ -6,6 +6,7 @@ replays the form in the visible browser and clicks Submit there.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import secrets
 import webbrowser
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 # a job source's link is only ever shown as a web link
 TEMPLATES.env.filters["web_url"] = lambda u: u if isinstance(u, str) and u.lower().startswith(("https://", "http://")) else ""
+WATCH_EVERY_S = 1.5       # how often open tabs are checked for a confirmation page
 LANE_TITLES = {READY: "Ready", NEEDS_INPUT: "Needs input", STUCK: "Stuck"}
 SOURCE_LABEL = {"simplify": "Simplify", "answer_bank": "Saved answer", "claude": "Claude", "user": "You",
                 "profile": "Your visa answers", "work_prefs": "Your work preferences",
@@ -56,6 +58,8 @@ class Session:
         self.manual = 0
         self.csrf = secrets.token_urlsafe(24)
         self.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.events: list[str] = []       # recorded without a click here; open review pages show them
+        self._unrecordable: set[str] = set()
 
     async def browser(self):
         if self.bs is not None and self.bs.closed:
@@ -75,6 +79,62 @@ class Session:
         if self.bs is not None:
             await self.bs.__aexit__(None, None, None)
             self.bs = None
+
+    async def record_sent_tabs(self) -> list[str]:
+        """Record the applications whose open tab now shows the board's confirmation: you
+        clicked Submit on the site itself. Returns the posting keys recorded."""
+        from ..ats import form_hints, parse_key
+        from ..browser.submit import record_sent_tab, shows_confirmation
+        led, done = self.ctx.ledger, []
+        for key, tab in list(self.ctx.live_tabs().items()):
+            if key in self._unrecordable or led.get(key).state not in LANES:
+                continue
+            ats = parse_key(key).ats
+            # looked at without the lock, so a tab that hangs never holds up your clicks
+            try:
+                if not await asyncio.wait_for(shows_confirmation(tab, ats, form_hints(ats), strict=True), 5):
+                    continue
+            except asyncio.TimeoutError:
+                continue
+            async with self.lock:
+                # an Approve that was running may have recorded it, or replaced the tab
+                if led.get(key).state not in LANES or self.ctx.open_tabs.get(key) is not tab:
+                    continue
+                try:
+                    res = await record_sent_tab(self.ctx, key, tab)
+                except Exception as e:  # noqa: BLE001 - its card stays, with "I submitted it"
+                    self._unrecordable.add(key)
+                    log.error("could not record %s as submitted: %s: %s", key, type(e).__name__, e, exc_info=e)
+                    continue
+            if res["state"] == SUBMITTED:
+                self.submitted += 1
+            else:
+                self.manual += 1
+            p = led.get(key)
+            msg = f"{p.get('company')} - {p.get('title')}: submitted on the site, recorded"
+            log.info("%s", msg)
+            self.events.append(msg)
+            done.append(key)
+        return done
+
+    async def watch(self) -> None:
+        """record_sent_tabs, over and over, for as long as the session lasts."""
+        while True:
+            await asyncio.sleep(WATCH_EVERY_S)
+            try:
+                await self.record_sent_tabs()
+            except Exception as e:  # noqa: BLE001 - e.g. the browser is closing; look again later
+                log.debug("looking for submitted tabs failed: %s: %s", type(e).__name__, e)
+
+    @contextlib.asynccontextmanager
+    async def watching(self):
+        task = asyncio.create_task(self.watch())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI:
@@ -178,7 +238,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled,
-            "live_tabs": len(ctx.live_tabs()), **kw})
+            "live_tabs": len(ctx.live_tabs()), "events_seen": len(sess.events), **kw})
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
@@ -190,6 +250,13 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             raise HTTPException(404)
         cards = [view(a) for a in ctx.ledger.applications_in_lane(lane)]
         return page(request, "lane.html", lane=lane, cards=cards)
+
+    @app.get("/status")
+    async def status(since: int = 0):
+        """What an open review page needs to keep itself current: the applications in each
+        lane, and what was recorded since the page last asked."""
+        return {"lanes": {lane: [a["id"] for a in ctx.ledger.applications_in_lane(lane)] for lane in LANES},
+                "events": sess.events[max(0, since):], "seen": len(sess.events)}
 
     @app.get("/history", response_class=HTMLResponse)
     async def history(request: Request, q: str = ""):
@@ -308,14 +375,16 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             raise HTTPException(404)
         return _active(a["posting_key"])
 
-    async def _submit(key: str, force: bool = False) -> str:
+    async def _submit(key: str, force: bool = False, raise_window: bool = True) -> str:
         from ..browser.submit import submit
         async with sess.lock:
             _active(key)                               # another click may have finished it meanwhile
             bs = await sess.browser()
-            res = await submit(ctx, bs, key, force=force)
+            res = await submit(ctx, bs, key, force=force, raise_window=raise_window)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
+        elif res["state"] == SUBMITTED_MANUAL:
+            sess.manual += 1
         p = ctx.ledger.get(key)
         return f"{p.get('company')} — {p.get('title')}: {res['state']} ({res['detail']})"
 
@@ -340,7 +409,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                 held.append(company or a["posting_key"])
                 continue
             try:                                       # each still submits on its own
-                msgs.append(await _submit(a["posting_key"]))
+                # the window comes up once; after that only the tabs change inside it
+                msgs.append(await _submit(a["posting_key"], raise_window=not msgs))
                 active = pauses(ctx)               # that one may have taken it to limits.company_max
             except Gone:
                 continue
@@ -406,9 +476,13 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         """The security code a board emailed after Submit: type it in the kept tab and submit."""
         check_csrf(csrf)
         key = _key(app_id)
+        from ..browser.launch import show_window
         from ..browser.submit import enter_code
         async with sess.lock:
-            res = await enter_code(ctx, _active(key), code)
+            _active(key)
+            if ctx.has_live_tab(key):
+                await show_window(ctx.open_tabs[key])
+            res = await enter_code(ctx, key, code)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
         p = ctx.ledger.get(key)
@@ -422,6 +496,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         key = _key(app_id)
         from datetime import datetime, timedelta, timezone
 
+        from ..browser.launch import show_window
         from ..browser.submit import enter_code, find_code
         if not ctx.has_live_tab(key):
             return _back(STUCK, "The tab with this form is gone.", app_id)
@@ -433,6 +508,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             if not got:
                 return _back(STUCK, "No code email found (mail off, or nothing arrived yet). Type the code instead.",
                              app_id)
+            await show_window(ctx.open_tabs[key])
             res = await enter_code(ctx, key, got)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
@@ -552,25 +628,26 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             asyncio.run_coroutine_threadsafe(fill_many(ctx_, keys, stats, session=bs), loop).result()
 
         try:
-            counts = await asyncio.to_thread(run_pipeline, ctx, limit, False, fill_in_this_session)
-            from ..cli import _summary
-            from ..pipeline import time_line
-            print(_summary(counts))
-            if counts.get("timing"):
-                print(time_line(counts["timing"]))
-        except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
-            log.exception("the run failed")
-            print(f"The run stopped early ({type(e).__name__}: {e}); opening the review queue anyway.")
-        from ..pipeline import cost_line
-        last = ctx.ledger.last_run()
-        if last:
-            print(cost_line(ctx.ledger.run_spend(last)))
-        sess.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the review part from here
-        kept = len(ctx.live_tabs())
-        print(f"{kept} filled form(s) are open in the tool's browser and will be submitted as they stand "
-              "when you approve them" + (" (test mode: nothing is submitted)." if ctx.never_submit else "."))
-        try:
-            await _serve(app, port, open_browser)
+            async with sess.watching():          # also while the rest is still being filled
+                try:
+                    counts = await asyncio.to_thread(run_pipeline, ctx, limit, False, fill_in_this_session)
+                    from ..cli import _summary
+                    from ..pipeline import time_line
+                    print(_summary(counts))
+                    if counts.get("timing"):
+                        print(time_line(counts["timing"]))
+                except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
+                    log.exception("the run failed")
+                    print(f"The run stopped early ({type(e).__name__}: {e}); opening the review queue anyway.")
+                from ..pipeline import cost_line
+                last = ctx.ledger.last_run()
+                if last:
+                    print(cost_line(ctx.ledger.run_spend(last)))
+                sess.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the review part from here
+                kept = len(ctx.live_tabs())
+                print(f"{kept} filled form(s) are open in the tool's browser and will be submitted as they stand "
+                      "when you approve them" + (" (test mode: nothing is submitted)." if ctx.never_submit else "."))
+                await _serve(app, port, open_browser)
         finally:
             await sess.close()
 
@@ -589,7 +666,8 @@ def serve(ctx, port: int = 8765, open_browser: bool = True) -> int:
 
     async def main():
         try:
-            await _serve(app, port, open_browser)
+            async with sess.watching():
+                await _serve(app, port, open_browser)
         finally:
             await sess.close()
 

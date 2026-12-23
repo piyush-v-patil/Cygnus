@@ -48,6 +48,7 @@ browser:
   simplify_consent: essentials       # answer to Simplify's data-consent card: essentials | accept
   form_timeout_s: 420                # one application longer than this goes to Stuck
   keep_tabs_max: 15                  # `run --review`: filled forms kept open for approval
+  wait_while_you_type_s: 15          # while you work in a form, no other tab opens or comes up until you pause this long; 0 = off
   tab_max_age_min: 240               # older kept forms are refilled before submitting
 
 llm:

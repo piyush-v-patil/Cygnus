@@ -3,7 +3,9 @@
 <div class="toolbar">
   <div class="help"><details><summary>How {{lane_titles[lane]}} works</summary>
   {% if lane == 'ready' %}<p>Each form is filled and waiting for you. Click <b>Open form to check</b> to see the real
-  application in the tool's browser. You can change anything there; <b>Approve &amp; submit</b> sends the form as it stands.</p>
+  application in the tool's browser. You can change anything there; <b>Approve &amp; submit</b> brings
+  the form to the front, sends it as it stands and leaves its tab open. If you click Submit in the form yourself, it is
+  recorded here by itself.</p>
   {% elif lane == 'needs_input' %}<p>These questions are about you (work authorization, salary, start date, consent and the like) and none of
   Simplify, your saved answers or Claude may answer them. Answer here — your answers are saved and reused on future
   applications — or answer in the form itself and click <b>I answered in the form</b>. Either way the application moves
@@ -16,14 +18,14 @@
     <button type="button" class="ghost" data-all="open">Expand all</button>
     <button type="button" class="ghost" data-all="close">Collapse all</button>
     {% if lane == 'ready' %}
-    <form class="inline" method="post" action="/approve-all" onsubmit="return confirm('Submit all {{cards|length}} visible applications, one by one?')">
+    <form class="inline" method="post" action="/approve-all" onsubmit="return confirm('Submit all ' + document.querySelectorAll('.card[data-id]').length + ' visible applications, one by one?')">
       <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="ids" value="{{ cards|map(attribute='app')|map(attribute='id')|join(',') }}">
       <button class="primary">Approve all visible ({{cards|length}})</button></form>
     {% elif lane == 'needs_input' %}
-    <form class="inline" method="post" action="/retry-lane/needs_input" onsubmit="return confirm('Fill all {{cards|length}} Needs-input applications again on the next run? Your saved answers are used; answers typed here but not saved are dropped.')">
+    <form class="inline" method="post" action="/retry-lane/needs_input" onsubmit="return confirm('Fill all ' + document.querySelectorAll('.card[data-id]').length + ' Needs-input applications again on the next run? Your saved answers are used; answers typed here but not saved are dropped.')">
       <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
     {% elif lane == 'stuck' %}
-    <form class="inline" method="post" action="/retry-lane/stuck" onsubmit="return confirm('Fill all {{cards|length}} Stuck applications again on the next run? Their current state here is dropped.')">
+    <form class="inline" method="post" action="/retry-lane/stuck" onsubmit="return confirm('Fill all ' + document.querySelectorAll('.card[data-id]').length + ' Stuck applications again on the next run? Their current state here is dropped.')">
       <input type="hidden" name="csrf" value="{{csrf}}"><button>Fill all again on the next run ({{cards|length}})</button></form>
     {% endif %}
   </div>

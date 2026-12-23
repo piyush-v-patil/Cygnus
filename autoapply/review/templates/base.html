@@ -163,6 +163,41 @@ td:first-child{width:32%;color:var(--muted)}td:last-child{width:1%;white-space:n
       document.querySelectorAll('.card[data-id]').forEach(function(c){ set(c, open); store(c.dataset.id, open); });
     });
   });
+  // keep current: applications recorded elsewhere (submitted in the form's own tab) leave this
+  // page by themselves; other cards, and anything typed into them, are left alone
+  var seen = {{events_seen}}, lane = {{lane|tojson}}, leaving = false;
+  document.addEventListener('submit', function(e){ if (!e.defaultPrevented) leaving = true; });
+  function flash(text){
+    var f = document.createElement('div'); f.className = 'flash'; f.setAttribute('role', 'status');
+    f.textContent = text; document.querySelector('main').prepend(f);
+  }
+  function sync(){
+    if (leaving) return;
+    fetch('/status?since=' + seen).then(function(r){ return r.json(); }).then(function(s){
+      if (leaving) return;
+      seen = s.seen;
+      Object.keys(s.lanes).forEach(function(l){
+        var b = document.querySelector('nav a.l-' + l + ' .badge'), n = s.lanes[l].length;
+        if (b){ b.textContent = n; b.closest('a').classList.toggle('has', n > 0); }
+      });
+      var removed = 0;
+      if (s.lanes[lane]) document.querySelectorAll('.card[data-id]').forEach(function(c){
+        if (s.lanes[lane].indexOf(+c.dataset.id) < 0){ c.remove(); removed++; }
+      });
+      var left = document.querySelectorAll('.card[data-id]').length;
+      if (removed && !left){
+        leaving = true;
+        location.href = '/lane/' + lane + (s.events.length ? '?msg=' + encodeURIComponent(s.events.join(' | ')) : '');
+        return;
+      }
+      if (removed) document.querySelectorAll('.bulk form button').forEach(function(b){
+        b.textContent = b.textContent.replace(/\(\d+\)/, '(' + left + ')');
+      });
+      s.events.forEach(flash);
+    }).catch(function(){});                    // the session ended: the page stays as it was
+  }
+  setInterval(sync, 2000);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) sync(); });
   // a card linked from a message (#app12) opens and scrolls into view
   if (location.hash.indexOf('#app') === 0){ var c = document.querySelector(location.hash); if (c) set(c, true); }
 })();
