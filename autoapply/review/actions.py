@@ -106,3 +106,9 @@ def reject(ctx, posting_key: str) -> None:
 def give_up(ctx, posting_key: str) -> None:
     # not written back: the user may still apply by hand later
     ctx.ledger.set_state(posting_key, REJECTED_BY_USER, "gave_up")
+
+
+def job_removed(ctx, posting_key: str) -> None:
+    """The job was taken down: skip it for good, here and in the job tracker."""
+    from ..browser.fill import record_gone
+    record_gone(ctx, posting_key, "marked removed in review")

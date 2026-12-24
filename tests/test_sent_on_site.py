@@ -37,18 +37,38 @@ def test_a_submit_on_the_site_is_recorded_without_a_click(sctx, caplog):  # noqa
     c, sess, app_id = _serve(ctx)
     try:
         assert c.portal.call(sess.record_sent_tabs) == []                    # only filled so far
-        assert c.get("/status").json()["lanes"]["ready"] == [app_id]
+        assert c.get("/live").json()["waiting"] == [app_id]
         tab = c.portal.call(_send_by_hand, ctx)
         with caplog.at_level(logging.INFO):
             assert c.portal.call(sess.record_sent_tabs) == [GH]
         assert "submitted on the site, recorded" in caplog.text              # the terminal
         assert ctx.ledger.get(GH).state == "submitted_manual" and sess.manual == 1
         assert ctx.ledger.pending_writebacks(ctx.profile.sources[0].label)[-1]["change"]["status"] == "applied"
-        st = c.get("/status?since=0").json()
-        assert st["lanes"]["ready"] == [] and len(st["events"]) == 1
-        assert c.get("/status?since=1").json()["events"] == []
+        assert sess.auto_armed                                               # counts as working through the queue
+        st = c.get("/live?since=0").json()
+        assert st["waiting"] == [] and len(st["events"]) == 1
+        assert c.get("/live?since=1").json()["events"] == []
         assert not tab.is_closed()
         assert c.portal.call(sess.record_sent_tabs) == [] and sess.manual == 1       # once
+        c.portal.call(sess.close)
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_a_submit_on_the_site_is_recorded_while_a_batch_fills(sctx):  # noqa: F811
+    ctx = sctx("ok")
+    c, sess, _ = _serve(ctx)
+    try:
+        c.portal.call(_send_by_hand, ctx)
+
+        async def during_a_batch():
+            sess.filling = True                       # a batch holds the lock until it is done
+            async with sess.lock:
+                got = await asyncio.wait_for(sess.record_sent_tabs(), 20)
+            sess.filling = False
+            return got
+        assert c.portal.call(during_a_batch) == [GH]
+        assert ctx.ledger.get(GH).state == "submitted_manual"
         c.portal.call(sess.close)
     finally:
         c.__exit__(None, None, None)
@@ -125,12 +145,13 @@ def test_the_open_review_page_updates_by_itself(sctx, monkeypatch):  # noqa: F81
                 bs = await sess.browser()
                 await fill_many(ctx, [GH], RunStats(), session=bs)
                 review = await bs.new_page()
-                await review.goto(f"http://127.0.0.1:{port}/lane/ready")
+                await review.goto(f"http://127.0.0.1:{port}/queue")
+                sess.auto_blocked = True              # no next batch from here
                 assert await review.locator(".card").count() == 1
                 await _send_by_hand(ctx)
                 await review.wait_for_selector(".empty", timeout=10000)
                 assert "submitted on the site, recorded" in await review.inner_text(".flash")
-                assert await review.inner_text("nav a.l-ready .badge") == "0"
+                assert await review.inner_text(".chip-f.c-ready b") == "0"
         finally:
             srv.should_exit = True
             await task

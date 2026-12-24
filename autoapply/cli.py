@@ -155,13 +155,16 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("browser", help="open the tool's browser (Simplify login, consent, profile)")
     b.add_argument("--url", help="page to open (default: the Simplify login page)")
     sc = sub.add_parser("shortcut", help="desktop icon: PowerShell in this venv with the run command typed in")
-    sc.add_argument("--name", default="Cygnus", help="the icon's name (default Cygnus)")
-    sc.add_argument("--command", default="autoapply run --review --limit ",
+    sc.add_argument("--name", help="the icon's name (default Cygnus, or Cygnus app with --app)")
+    sc.add_argument("--command",
                     help='what is typed at the prompt (default "autoapply run --review --limit ")')
+    sc.add_argument("--app", action="store_true",
+                    help="an icon that starts the review app right away (queue, Fill next, Settings)")
     s = sub.add_parser("schedule", help="Windows Task Scheduler")
     s.add_argument("action", choices=["install", "remove", "show"])
     a = sub.add_parser("answers", help="the answer bank")
-    a.add_argument("action", choices=["list", "edit"])
+    a.add_argument("action", choices=["list", "edit", "import-simplify"],
+                   help="import-simplify: add the answers you saved in Simplify, and compare its visa answers")
     w = sub.add_parser("workday", help="Workday accounts: the login the tool uses, and which companies need one")
     w.add_argument("action", nargs="?", choices=["list", "login", "open"], default="list")
     w.add_argument("company", nargs="?", help="with open: the company (tenant) whose sign-up page to open")
@@ -226,6 +229,26 @@ def _dispatch(args, paths: Paths) -> int:
         from .setup_wizard import run_sections, run_wizard
         return run_sections(paths, args.parts) if args.parts else run_wizard(paths)
 
+    if args.cmd == "answers" and args.action == "import-simplify":
+        import asyncio
+
+        from .browser.launch import BrowserSession
+        from .browser.simplify import extension_version
+        from .context import Context
+        from .simplify_import import import_from_simplify
+        if extension_version(paths.extension) is None:
+            print(f"Simplify is not installed at {paths.extension}. Run `autoapply setup` first.", file=sys.stderr)
+            return 1
+
+        async def go():
+            async with BrowserSession(ctx) as bs:
+                return await import_from_simplify(ctx, bs.context)
+        with RunLock(paths.lock):          # one browser on this profile at a time
+            ctx = Context(paths)
+            res = asyncio.run(go())
+        print(res.message())
+        return 1 if res.error and not res.added else 0
+
     if args.cmd == "answers":
         from .config import AnswerBank
         bank = AnswerBank(paths.answers)
@@ -241,7 +264,7 @@ def _dispatch(args, paths: Paths) -> int:
 
     if args.cmd == "shortcut":
         from .shortcut import shortcut_command
-        return shortcut_command(paths, args.profile_dir, args.name, args.command)
+        return shortcut_command(paths, args.profile_dir, args.name, args.command, app=args.app)
 
     if args.cmd == "schedule":
         from .scheduler_windows import schedule_command
@@ -331,6 +354,8 @@ def _dispatch(args, paths: Paths) -> int:
             raise
         with _Held(lock):
             rep = run_health(ctx, probe_browser=not args.no_fill)
+            from .review.server import remember_health
+            remember_health(ctx, rep)
             if not rep.ok:
                 print(rep.render(), file=sys.stderr)
                 ctx.notifier.alert(rep.first_failure())
@@ -360,6 +385,8 @@ def _dispatch(args, paths: Paths) -> int:
         from .review.server import serve
         with RunLock(paths.lock):
             rep = run_health(ctx, probe_browser=True, review=True)
+            from .review.server import remember_health
+            remember_health(ctx, rep)
             if not rep.ok:
                 print(rep.render(), file=sys.stderr)
                 ctx.notifier.alert(rep.first_failure())

@@ -14,7 +14,7 @@ from ..records import submission_dir, write_record
 from ..writeback import applied_change
 from .fields import enumerate_fields, safe_screenshot
 from .fill import AlreadyApplied, Stuck, detect_blockers
-from .replay import replay
+from .replay import apply_plan, replay
 
 log = logging.getLogger(__name__)
 RECHECK_AFTER = timedelta(hours=24)
@@ -247,12 +247,38 @@ async def get_ready_page(ctx, bs, app: dict):
                 problems = await live_tab_problems(page, app, hints)
                 if not problems:
                     return page
-                log.info("kept tab for %s not usable (%s); refilling", key, "; ".join(problems))
+                # fix it where it is: the plan's values into the fields that lost theirs, the
+                # resume attached again; no reload, and nothing you changed by hand is touched
+                log.info("kept tab for %s: %s; filling those in place", key, "; ".join(problems))
+                res = ctx.resumes.path(app["resume_file"]) if app.get("resume_file") else None
+                await apply_plan(ctx, page, app.get("fill_plan") or [], hints, res, with_simplify=True,
+                                 only_empty=True)
+                problems = await live_tab_problems(page, app, hints)
+                if not problems:
+                    return page
+                if all(p.startswith("required field") for p in problems):
+                    # nothing in the plan for them: a reload would bring back the same gaps
+                    ctx.remember_tab(key, page)
+                    if age is not None:                 # still as old as it was: the age limit holds
+                        ctx.tab_opened[key] -= age
+                    raise NeedsYou(page, problems)
+                log.info("kept tab for %s still not usable (%s); refilling", key, "; ".join(problems))
+        except NeedsYou:
+            raise
         except Exception:  # noqa: BLE001 - a dead tab just means replay
             pass
         if not page.is_closed():
             await page.close()
     return await replay(ctx, bs, app)
+
+
+class NeedsYou(Exception):
+    """The open form has required fields nobody has an answer for: you fill them there."""
+
+    def __init__(self, page, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.page = page
+        self.problems = problems
 
 
 async def _workday_ready_page(ctx, bs, app: dict, page, age: float | None = None):
@@ -395,6 +421,11 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
     from .workday import NeedsInputError, ReviewFirst
     try:
         page = await get_ready_page(ctx, bs, app)
+    except NeedsYou as e:
+        await _show(e.page, raise_window)
+        empty = ", ".join(p.split("'", 2)[1] if "'" in p else p for p in e.problems)
+        return {"state": READY, "detail": f"Not sent: the form in the tool's browser has empty required "
+                                          f"field(s): {empty}. Fill them there, then click Approve & submit again"}
     except ReviewFirst as e:
         # never submit pages the user has not had a chance to see
         ctx.remember_tab(posting_key, e.page)
@@ -405,6 +436,12 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
         await _show(getattr(e, "page", None), raise_window)
         return await record_already_applied(ctx, posting_key, e, getattr(e, "page", None), keep_open=True)
     except Stuck as e:
+        if e.reason == "posting_gone":
+            from .fill import record_gone
+            record_gone(ctx, posting_key, str(e))
+            if getattr(e, "page", None) is not None:
+                await e.page.close()
+            return {"state": CLOSED, "detail": "the job was removed from the board, so it was skipped"}
         _stuck(ctx, posting_key, e, getattr(e, "page", None))
         await _show(getattr(e, "page", None), raise_window)
         return {"state": STUCK, "detail": str(e)}
@@ -663,23 +700,21 @@ async def record_already_applied(ctx, posting_key: str, err, page=None, keep_ope
     return {"state": SUBMITTED_MANUAL, "detail": f"{err}; recorded as submitted, not filled again"}
 
 
-async def type_into_tab(ctx, posting_key: str, entries: list[dict]) -> bool:
+async def type_into_tab(ctx, posting_key: str, entries: list[dict], problems_out: list | None = None) -> bool:
     """Put review-page answers into the application's kept tab, if it has one.
 
-    False when there is no live tab, or the tab did not take an answer - then the
-    tab is closed and approval refills the form from the plan instead.
+    False when there is no live tab, or the tab did not take an answer. The tab stays as it
+    is either way (it is never reloaded for this): an answer it did not take is listed in
+    `problems_out`, for you to put in by hand; Approve fills any field still empty in place.
     """
-    from .replay import apply_plan
     if not entries or not ctx.has_live_tab(posting_key):
         return False
     page = ctx.open_tabs[posting_key]
     problems = await apply_plan(ctx, page, entries, form_hints(parse_key(posting_key).ats))
     if problems:
-        log.info("answers did not go into the tab for %s (%s); it will be refilled on approval",
-                 posting_key, "; ".join(problems))
-        page, _ = ctx.take_tab(posting_key)
-        if page is not None:
-            await page.close()
+        log.info("answers did not all go into the tab for %s (%s); the tab is kept", posting_key, "; ".join(problems))
+        if problems_out is not None:
+            problems_out.extend(problems)
         return False
     return True
 

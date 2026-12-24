@@ -73,10 +73,7 @@ def test_live_tab_is_submitted_as_it_stands_with_hand_edits(lctx, monkeypatch):
     assert {f["label"]: f["value"] for f in sent}["LinkedIn Profile"] == "https://linkedin.com/in/jane-edited"
 
 
-@pytest.mark.parametrize("breakage", ["empty_required", "too_old"])
-def test_unusable_tab_falls_back_to_refill(lctx, monkeypatch, breakage):
-    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
-    seed(lctx, GH)
+def _spy_replay(monkeypatch):
     refilled = []
     real_replay = submit_mod.replay
 
@@ -84,14 +81,63 @@ def test_unusable_tab_falls_back_to_refill(lctx, monkeypatch, breakage):
         refilled.append(app["posting_key"])
         return await real_replay(ctx, bs, app)
     monkeypatch.setattr(submit_mod, "replay", spy)
+    return refilled
+
+
+def _sent(ctx):
+    sent = json.loads((Path(ctx.ledger.application(GH)["submission_dir"]) / "fields.json").read_text())
+    return {f["label"]: f["value"] for f in sent}
+
+
+def test_a_field_emptied_in_the_kept_tab_is_filled_in_place(lctx, monkeypatch):
+    """No reload: the plan's value goes back into the field that lost it, and a hand edit
+    elsewhere in the form stays."""
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
 
     async def go():
         async with BrowserSession(lctx) as bs:
             await fill_many(lctx, [GH], RunStats(), session=bs)
-            if breakage == "empty_required":
-                await lctx.open_tabs[GH].fill("#email", "")
-            else:
-                lctx.profile.browser.tab_max_age_min = 0
+            tab = lctx.open_tabs[GH]
+            await tab.fill("#question_101", "https://linkedin.com/in/jane-edited")   # a hand edit
+            await tab.fill("#email", "")                                             # lost a value
+            return await submit(lctx, bs, GH)
+    result = asyncio.run(go())
+    assert refilled == [] and result["state"] == "would_submit", result
+    sent = _sent(lctx)
+    assert sent["LinkedIn Profile"] == "https://linkedin.com/in/jane-edited"
+    email = next(e["value"] for e in lctx.ledger.application(GH)["fill_plan"] if e.get("label", "").startswith("Email"))
+    assert email and sent["Email*"] == email
+
+
+def test_a_required_field_nobody_has_an_answer_for_is_left_to_you(lctx, monkeypatch):
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            plan = [e for e in lctx.ledger.application(GH)["fill_plan"] if not e.get("label", "").startswith("Email")]
+            lctx.ledger.upsert_application(GH, fill_plan=plan)
+            await lctx.open_tabs[GH].fill("#email", "")
+            result = await submit(lctx, bs, GH)
+            return result, lctx.has_live_tab(GH)
+    result, kept = asyncio.run(go())
+    assert refilled == [] and kept                       # the form stays open, as you left it
+    assert result["state"] == "ready" and "Email" in result["detail"], result
+
+
+def test_a_too_old_tab_is_refilled(lctx, monkeypatch):
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+    refilled = _spy_replay(monkeypatch)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            lctx.profile.browser.tab_max_age_min = 0
             return await submit(lctx, bs, GH)
     result = asyncio.run(go())
     assert refilled == [GH] and result["state"] == "would_submit", result
@@ -111,7 +157,7 @@ def test_review_answers_are_typed_into_the_open_tab(lctx):
         a = lctx.ledger.application(GH)
         key = a["missing"][0]["key"]
         r = c.post(f"/app/{a['id']}/answers", data={"csrf": sess.csrf, f"a__{key}": "Yes", "then": "save"})
-        assert "Typed into 1 open tab" in r.text
+        assert "Typed into its open tab." in r.text
         tab = lctx.open_tabs[GH]
 
         async def shown():
@@ -173,3 +219,63 @@ def test_run_review_fills_then_serves_with_tabs_open(lctx, monkeypatch):
     lctx.keep_tabs = False                               # run_and_review must turn it on itself
     assert server.run_and_review(lctx, open_browser=False) == 0
     assert seen == {"live": [GH], "state": "needs_input"}
+
+
+def test_open_form_reopens_from_the_plan_without_waiting_for_simplify(lctx, monkeypatch):
+    """Open form / Save & open on a form whose tab is gone: the saved plan is typed in whole."""
+    import autoapply.browser.replay as replay_mod
+    lctx.answers.add("Are you willing to work onsite 5 days a week?", "yes_no", "Yes")
+    seed(lctx, GH)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            tab, _ = lctx.take_tab(GH)
+            await tab.close()                                  # the tab is gone (new session, cap, age)
+            app = lctx.ledger.application(GH)
+            assert any(e["source"] == "simplify" for e in app["fill_plan"])
+            simplify_runs = []
+            real = replay_mod.run_simplify
+
+            async def counting(ctx, page, hints):
+                simplify_runs.append(1)
+                await real(ctx, page, hints)
+            monkeypatch.setattr(replay_mod, "run_simplify", counting)
+            page = await replay_mod.replay(lctx, bs, app, quick=True)
+            assert simplify_runs == []                         # no Simplify turn
+            assert await replay_mod.verify_plan(page, app["fill_plan"], {}) == []
+            # a plan the page no longer matches: the usual refill, Simplify and all
+            broken = dict(app, fill_plan=app["fill_plan"] + [{"key": "id:gone", "label": "Gone", "kind": "text",
+                                                              "value": "x", "source": "simplify"}])
+            with pytest.raises(Exception):
+                await replay_mod.replay(lctx, bs, broken, quick=True)
+            assert simplify_runs == [1]
+    asyncio.run(go())
+
+
+def test_save_types_into_other_open_forms_in_the_background(lctx):
+    gh2 = GH.rsplit(":", 1)[0].replace("acme", "beta") + ":999"
+    FORM_FOR[gh2] = FORM_FOR[GH]                                # the same form, so the same question
+    seed(lctx, GH)
+    seed(lctx, gh2, company="Beta")
+    app = create_app(lctx, port=8765)
+    sess = app.state.session
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        async def fill():
+            bs = await sess.browser()
+            await fill_many(lctx, [GH, gh2], RunStats(), session=bs)
+        c.portal.call(fill)
+        a = lctx.ledger.application(GH)
+        assert lctx.ledger.get(gh2).state == "needs_input" and lctx.has_live_tab(gh2)
+        key = a["missing"][0]["key"]
+        r = c.post(f"/app/{a['id']}/answers", data={"csrf": sess.csrf, f"a__{key}": "Yes", "then": "save"})
+        assert "Typed into its open tab." in r.text
+        assert "Typing it into 1 other open form(s) in the background." in r.text
+        assert lctx.ledger.get(gh2).state == "ready"              # saved for it at once
+
+        async def typed():
+            await sess.bg
+            return await lctx.open_tabs[gh2].evaluate("""() => document.querySelector('#question_105')
+                .closest('.select__container').querySelector('.select__single-value').textContent""")
+        assert c.portal.call(typed) == "Yes"
+        c.portal.call(sess.close)

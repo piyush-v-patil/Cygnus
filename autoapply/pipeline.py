@@ -431,6 +431,36 @@ def role_for(ctx: Context, key: str) -> str | None:
     return s.get("role_family") if s else None
 
 
+LOOK_ROUNDS_MAX = 20        # rounds of look_further in one run, whatever happens
+
+
+def look_further(ctx: Context, stats: RunStats, limit: int) -> None:
+    """The number asked for is the number to fill, where the postings allow it: while fewer than
+    `limit` can be filled (the rest were below the cutoff, removed, blocked), fetch and score
+    more, until `limit` can be, nothing is left to look at, or limits.look_further × limit
+    postings were scored in this run (Claude calls)."""
+    most = ctx.profile.limits.look_further * limit
+    for _ in range(LOOK_ROUNDS_MAX):
+        if "stopped" in stats or most <= limit:
+            return
+        have = len(fill_candidates(ctx, limit))
+        if have >= limit:
+            return
+        if stats["scored"] >= most:
+            stats["look_capped"] = 1
+            return
+        need = min(limit - have, most - stats["scored"])
+        before = (stats["enriched"], stats["scored"], stats["closed"], stats["skipped"], stats["error"])
+        log.info("%d of %d can be filled; looking at %d more posting(s)", have, limit, need)
+        with stats.timed("fetch"):
+            enrich(ctx, stats, need)
+        with stats.timed("scoring"):
+            score(ctx, stats, need)
+        if (stats["enriched"], stats["scored"], stats["closed"], stats["skipped"], stats["error"]) == before:
+            return                       # nothing more to look at
+        stats["looked_further"] += 1
+
+
 def fill_candidates(ctx: Context, limit: int | None, stats: RunStats | None = None) -> list[str]:
     """What this run fills, newest first: scored postings that are targeted, selected and not
     paused, at most `limits.per_company_per_run` per company (its best-fit ones; the rest
@@ -519,6 +549,8 @@ def run(ctx: Context, limit: int | None = None, no_fill: bool = False, fill_runn
             enrich(ctx, stats, limit)
         with stats.timed("scoring"):
             score(ctx, stats, limit)
+        if limit and not no_fill:
+            look_further(ctx, stats, limit)
         if not no_fill and "stopped" not in stats:
             keys = fill_candidates(ctx, limit, stats)
             if keys:

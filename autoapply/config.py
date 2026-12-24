@@ -133,6 +133,9 @@ class ResumesCfg(_Strict):
 
 class BrowserCfg(_Strict):
     parallel_tabs: int = Field(3, ge=1, le=8)
+    # Simplify fills every open form at once (the tool's copy of the extension does not pause
+    # in background tabs); off = one form at a time, in front, as before
+    parallel_fill: bool = True
     headless: bool = False
     executable_path: str | None = None   # override Playwright's bundled Chromium
     # Simplify forgets its data-consent card on every launch (see browser/simplify.py);
@@ -149,9 +152,14 @@ class BrowserCfg(_Strict):
     # forms alone for this long (typing, clicking, scrolling); 0 = never wait
     wait_while_you_type_s: float = Field(15, ge=0, le=600)
     page_timeout_s: float = 45
-    # browser windows, each with its own Simplify turn (Simplify only works in a window's
-    # front tab): 2-3 fill forms truly at once. 1 = one window, one form at a time in front
-    windows: int = Field(1, ge=1, le=4)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_windows(cls, d):
+        # browser.windows is gone (the tool always uses one window); older profiles may still have it
+        if isinstance(d, dict) and "windows" in d:
+            d = {k: v for k, v in d.items() if k != "windows"}
+        return d
 
     @field_validator("headless")
     @classmethod
@@ -205,6 +213,11 @@ class TestingCfg(_Strict):
 
 class ReviewCfg(_Strict):
     port: int = 8765
+    daily_goal: int | None = Field(None, ge=1, le=500)       # applications a day; the header tracks it
+    # start the next batch once Ready + Needs input is down to this many (0 = when both are empty)
+    prefill_at: int = Field(0, ge=0, le=50)
+    # a desktop notification when this many applications are Ready (null = off)
+    notify_ready_at: int | None = Field(None, ge=1, le=100)
 
 
 class WorkdayCfg(_Strict):
@@ -223,12 +236,17 @@ class MailCfg(_Strict):
 
 
 class LimitsCfg(_Strict):
-    """How much of a run, and of a month, one company may take (autoapply/companies.py)."""
+    """How much of a run, and of a month, one company may take (autoapply/companies.py), and
+    how far a run with a number looks for postings that pass (look_further)."""
     per_company_per_run: int | None = Field(1, ge=1)  # postings filled per company in one run; null = no limit
     # automatic pause: `company_max` applications sent to a company within `company_days`
     # days pause it until the oldest of them is `company_days` old. null = off
     company_max: int | None = Field(None, ge=1)
     company_days: int = Field(30, ge=1, le=365)
+    # a run with a number (Fill next 10, `run --limit 10`) that finds fewer than that passing
+    # (below the cutoff, removed, blockers) fetches and scores more postings, until that many
+    # can be filled or this many times the number were scored in the run. 1 = only the number
+    look_further: int = Field(3, ge=1, le=10)
 
 
 class WorkCfg(_Strict):
@@ -349,7 +367,7 @@ class Answer(BaseModel):
     kind: AnswerKind
     answer: str
     added: date = Field(default_factory=date.today)
-    source: Literal["user", "wizard"] = "user"
+    source: Literal["user", "wizard", "simplify"] = "user"
 
     @field_validator("question", "original", "answer", mode="before")
     @classmethod

@@ -25,6 +25,7 @@ class Context:
         self.test_mode = test_mode
         self.open_tabs: dict = {}            # posting_key -> filled page, in review sessions
         self.tab_opened: dict = {}           # posting_key -> time.monotonic() when it was filled
+        self.user_activity = None            # browser/activity.py: is the user working in one of them?
         self.keep_tabs = False
         self.simplify_probe_pending = False
         self.browser_overrides: dict | None = None
@@ -34,6 +35,13 @@ class Context:
     @cached_property
     def profile(self) -> Profile:
         return self._profile or load_profile(self.paths)
+
+    def reload_profile(self) -> None:
+        """Read profile.yaml again (after the Settings page saved it): what is built from it
+        is rebuilt on next use. Discord and the mailbox keep their settings until restart."""
+        self._profile = None
+        for name in ("profile", "llm", "sources", "resumes"):
+            self.__dict__.pop(name, None)
 
     @cached_property
     def secrets(self) -> dict:

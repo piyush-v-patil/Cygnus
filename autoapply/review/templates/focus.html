@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block body %}
+<div class="focus-top">
+  <a class="btn ghost" href="/queue" title="Back to the full list (F or Esc)">← All cards</a>
+  <div class="focus-prog" role="status">
+    {% if card %}Card <b>{{pos}}</b> of <b>{{total}}</b>{% if skipped %} · {{skipped}} skipped for now{% endif %}{% endif %}
+    {% if goal %} · {{'Tested' if test_mode else 'Sent'}} today <b class="today-n">{{today}}</b> / {{goal}}{% else %} · {{'Tested' if test_mode else 'Sent'}} today <b class="today-n">{{today}}</b>{% endif %}
+    {% if filling %} · <span class="spin inline-spin" aria-hidden="true"></span> next batch filling{% endif %}
+  </div>
+  {% if card %}<a class="btn" id="skip" href="/focus?skip={{skip_more}}" title="Leave it for later (S)">Skip for now ⏭</a>{% endif %}
+</div>
+{% if total %}<div class="meter focus-meter" aria-hidden="true"><span style="width:{{ (100 * (pos - 1) / total)|round|int if card else 100 }}%"></span></div>{% endif %}
+{% if card %}
+  {% set c = card %}{% set focus = True %}{% include "_card.html" %}
+  <p class="keys meta"><kbd>A</kbd> approve · <kbd>O</kbd> open form · <kbd>S</kbd> skip for now · <kbd>R</kbd> reject · <kbd>X</kbd> job removed · <kbd>Esc</kbd> all cards</p>
+{% elif skipped %}
+  <div class="empty">You skipped the {{skipped}} card{{'s' if skipped != 1}} left. <a class="btn" href="/focus">Go through them again</a></div>
+{% else %}
+  <div class="empty big">{% if filling %}<span class="spin" aria-hidden="true"></span><br>All done for now. The next batch is filling; you'll hear a chime when it's ready.
+  {% else %}All done. <b>Fill next</b> (top right) fills more.{% endif %}</div>
+{% endif %}
+{% endblock %}

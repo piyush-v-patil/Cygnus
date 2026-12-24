@@ -1,17 +1,17 @@
 """Stay out of the user's way: notice when they work in a form kept open for them.
 
-While `run --review` is still filling, every new form opens a tab and comes to the front
-for Simplify. That must not happen under someone's hands, so the fill waits until the user
+While a batch fills, every new form opens a tab in front (and, when forms take turns, comes
+to the front again for Simplify). That must not happen under someone's hands, so the fill waits until the user
 has left the finished forms alone for `browser.wait_while_you_type_s`.
 
-Only finished (kept) tabs are listened to, so the tool's own typing never counts. The
-listener runs in an isolated world: the site's scripts can see neither it nor its binding.
+Only finished (kept) tabs are listened to, so the typing of a fill never counts. The listener runs in an isolated world: the site's scripts can see neither it nor its binding.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
+import weakref
 
 log = logging.getLogger(__name__)
 WORLD = "cygnus"
@@ -36,11 +36,13 @@ class UserActivity:
         self.idle_s = idle_s
         self.last: float | None = None        # time.monotonic() of the user's last action
         self._told = False
+        self._watched: weakref.WeakSet = weakref.WeakSet()
 
     async def watch(self, page) -> None:
         """Listen in `page` (and in whatever it navigates to) from now on."""
-        if self.idle_s <= 0:
+        if self.idle_s <= 0 or page in self._watched or page.is_closed():
             return
+        self._watched.add(page)
         try:
             cdp = await page.context.new_cdp_session(page)
             cdp.on("Runtime.bindingCalled", self._on_binding)

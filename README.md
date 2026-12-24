@@ -59,7 +59,7 @@ Before the first run:
 
 ## Daily use
 
-The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
+In the app, **Companies** and **Settings** cover most of these. The commands for the common situations (pausing a company, a stuck application, changing one setting…) are in [CHEATSHEET.md](CHEATSHEET.md) in this folder; `autoapply cheatsheet` prints it.
 
 ```
 autoapply run [--limit N] [--no-fill] [--test]   # health → sync → filter → score → fill → queue → notify
@@ -70,7 +70,7 @@ autoapply settings                               # every setting with the value 
 autoapply cheatsheet                             # the commands for common situations
 autoapply setup new | <part> [<part>...]         # ask only new parts, or only these (work, limits, mail, ...)
 autoapply calibrate [--rescore]                  # label ~40 jobs blind; suggests a cutoff
-autoapply answers list|edit                      # your answer bank
+autoapply answers list|edit|import-simplify      # your answer bank (import: Simplify's saved answers)
 autoapply requeue [--lane stuck|needs_input|ready|all]  # fill queued applications again next run
 autoapply requeue --lane tested                  # after testing: let test-approved jobs be applied for real
 autoapply browser [--url URL]                    # open the tool's browser (Simplify login, profile)
@@ -80,33 +80,107 @@ autoapply companies [pause|resume "<name>"] [--days 30]  # pause a company (30-d
 autoapply run --company "capital one" --skip-company acme  # this run: only / not these companies
 autoapply schedule install|remove|show           # Windows Task Scheduler
 autoapply shortcut [--name N] [--command "..."]  # desktop icon: PowerShell, venv on, run command typed in
+autoapply shortcut --app                         # desktop icon that opens the Cygnus app (queue, Fill next, Settings)
 autoapply health                                 # the pre-run checks on their own
 ```
 
 **Desktop shortcut.** Run `autoapply shortcut` once from your Cygnus folder with the virtual environment active (setup also offers it). It puts a **Cygnus** icon on your desktop. Clicking it opens PowerShell in that folder with the virtual environment active and `autoapply run --review --limit ` already typed at the prompt: type a number and press Enter. Nothing runs until you do. The icon opens `start-autoapply.ps1` in your profile folder, which you can edit. `--command "autoapply review"` types something else, and `--name` gives a second icon its own name.
 
+**The Cygnus app.** `autoapply shortcut --app` puts a second icon, **Cygnus app**, on your desktop. Clicking it starts `autoapply review` straight away and opens the app in **its own window**: no tabs or address bar, its own taskbar button with the Cygnus icon (right-click it, *Pin to taskbar*), so you never hunt for it among browser tabs. The window uses your default browser when it is Chrome, Edge, Brave, Vivaldi or Opera, and Edge otherwise (Firefox has no app windows). If neither can start, the app opens in a normal tab. From there you can work in batches and change settings without typing commands (see [Batches: Fill next](#batches-fill-next) and [Settings page](#settings-page)). Its PowerShell window stays open while the app runs; Ctrl+C there, or closing it, ends the session. Updating Cygnus (`git pull`) updates the app too: nothing to reinstall.
+
 Global options: `--profile-dir PATH` (or `AUTOAPPLY_HOME`) and `--verbose`. Each run writes a log file to `logs\`.
 
 ### The review queue
 
-`autoapply review` opens `http://127.0.0.1:8765` (localhost only) and the tool's browser.
+`autoapply review` opens `http://127.0.0.1:8765` (localhost only) in the app window, and the tool's browser.
 
-Each application is a card. Its header always shows the company, the role, the fit score and anything that needs your eye (a visa answer to check, a paused company, why it is stuck),, and below it the card's buttons, always visible: the main action first (**Approve & submit** in Ready, **Open form** in Stuck), then the others, with **Reject** or **Give up** on the far right in red. Click the header to open or close the card's details (the fields, your questions, the screenshot). Ready cards start closed, Needs input and Stuck cards start open, and the page remembers what you opened. **Expand all** / **Collapse all** sit above the cards, next to the lane's bulk action.
+**Queue** shows every application waiting for you in one list, colored by what it needs, Ready first so the quick approvals come first:
 
-| Lane | What you do |
+| Color | What you do |
 |---|---|
-| **Ready** | Check the fields. Each one is labelled with its source: Simplify, Saved answer, Claude (with the resume evidence or facts it used), or You. **Open form to check** shows the real application in the tool's browser, where you can change anything. Then **Approve & submit** (it sends the form as it stands) or **Reject**. If you click Submit yourself in the form's tab, it is [recorded by itself](#after-submit); **I submitted it** is for one you sent anywhere else. *Approve all visible* still submits them one at a time. |
-| **Needs input** | Questions about you that Simplify, your saved answers and Claude may not answer (work authorization, salary, start date, consent...). A question worded like one you answered before comes [pre-filled with that answer](#answers-you-give-once), marked where it came from. Answer them on the card and click **Save & open the form to check**, or click **Open form**, answer in the form itself and click **I answered in the form**. Either way the answers are saved to `answers.yaml`, complete any other queued application that asks the same question, and the application moves to Ready. Answering never submits: you approve from Ready after checking the form. **I submitted it** records one you sent yourself. **Fill again** (or **Fill all again**) queues it to be filled from scratch on the next run with your saved answers, for example when its tab is gone. |
-| **Stuck** | A CAPTCHA, login wall, Simplify failure, failed upload, or a form that changed. **Open form** brings the tab up, or reopens it and refills it from the plan. Finish it by hand: once the site confirms, it is recorded by itself. Otherwise click **I submitted it** (a screenshot is recorded) or **Give up**. **Fill again** (or **Fill all again**) queues it to be filled from scratch on the next run. Temporary trouble (Simplify not ready, a page that did not load, a timeout) is filled again automatically by the next run, at most twice per application. |
-| **History** | Every submitted application, with its saved copy. |
+| **Green: Ready to send** | Check the fields. Each one is labelled with its source: Simplify, Saved answer, Claude (with the resume evidence or facts it used), or You. **Open form to check** shows the real application in the tool's browser, where you can change anything. Then **Approve & submit** (it sends the form as it stands) or **Reject**. If you click Submit yourself in the form's tab, it is [recorded by itself](#after-submit); **I submitted it** is for one you sent anywhere else. **Approve all Ready** still submits them one at a time. |
+| **Yellow: Needs your answer** | Questions about you that Simplify, your saved answers and Claude may not answer (work authorization, salary, start date, consent...). A question worded like one you answered before comes [pre-filled with that answer](#answers-you-give-once), marked where it came from. Answer them on the card and click **Save & open the form to check**, or click **Open form**, answer in the form itself and click **I answered in the form**, or answer them all at once on the [Questions page](#questions-page). Either way the answers are saved to `answers.yaml`, complete any other queued application that asks the same question, and the application turns green. Answering never submits. **I submitted it** records one you sent yourself. **Fill again** queues it to be filled from scratch on the next run with your saved answers, for example when its tab is gone. |
+| **Blue: Do it by hand** (Stuck) | A CAPTCHA, login wall, Simplify failure, failed upload, or a form that changed. **Open form** brings the tab up, or reopens it and refills it from the plan. Finish it by hand: once the site confirms, it is recorded by itself. Otherwise click **I submitted it** (a screenshot is recorded) or **Give up** (gone from Cygnus only; the job tracker still lists it). If the job was taken down, click **Job removed** (also on yellow cards): it is skipped for good and marked skipped (`posting_removed`) in job-monitor. A job that is already gone when its form is opened (a 404, a “no longer available” page, Greenhouse's redirect to the job list, Workday's “does not exist” page) is skipped this way automatically and never shows up here. **Fill again** queues it to be filled from scratch on the next run. Temporary trouble (Simplify not ready, a page that did not load, a timeout) is filled again automatically by the next run, at most twice per application. |
+
+- The chips above the list (**Ready to send 12**, **Needs your answer 9**, **Do it by hand 10**) show one color only; **All** shows everything. With only yellow or blue showing, **↻ Fill all N again now** fills all of them again (see [Fill again](#batches-fill-next)). The **Queue** tab shows the three counts in their colors.
+- A visa or sponsorship answer that needs your eye puts an amber outline round the card, whatever its color.
+- Each card's buttons are always visible: the main action first, then the others, with **Reject** or **Give up** on the far right in red. Click a card's header to open or close its details (the fields, your questions, the screenshot). Cards start folded, except a yellow card with questions for you; **Expand all** opens every card. What you open or close holds until you close the app.
+- After an action the page comes back where you were, on the next card.
+- **History** lists every submitted application, with its saved copy.
+
+**Keys.** On the Queue: <kbd>J</kbd> / <kbd>K</kbd> next / previous card (the current one has a blue ring), <kbd>A</kbd> approve & submit, <kbd>O</kbd> open the form, <kbd>R</kbd> reject, <kbd>X</kbd> job removed (asks first), <kbd>F</kbd> Focus mode, <kbd>?</kbd> the list of keys. Keys do nothing while you type in a box (<kbd>Esc</kbd> leaves the box).
+
+**Focus mode** (**Focus mode ⏵** above the cards, or <kbd>F</kbd>) shows one card at a time, large, in the same order as the Queue, with *Card 7 of 23* and *Sent today 14 / 30* on top. Approve, reject, answer or skip it and the next one appears: no scrolling, no list. **Skip for now** (<kbd>S</kbd>) leaves a card for later without changing it; when only skipped cards are left you can go through them again. When the queue is empty it says the next batch is filling and chimes when it is ready. <kbd>Esc</kbd> goes back to all cards.
+
+**The window tells you when it needs you.** Its title and icon show how many applications are waiting (Ready + Needs input), e.g. *(5) Cygnus*; installed as an app (the browser's *Install Cygnus* option), the taskbar button shows the number too. Set *Tell me* in Settings → Review & daily goal and you get a desktop notification and a chime once that many are Ready.
+
+**While you were away.** When a run filled applications before you opened the app (an [overnight fill](#overnight-fill), say), the Queue says so on top: how many are ready, need answers or are stuck.
 
 **Jobs you already applied to.** When Simplify's card on a form says *You've already applied to this job* (its tracker knows you applied, on this PC or elsewhere), Cygnus stops before filling anything. The posting is recorded as submitted by you, on the date the card shows. It goes to History with a screenshot of the card, is marked Applied in job-monitor, and is never filled again. The same happens when Workday shows an application as already submitted, and when a refill (Open form, or Approve on a form whose tab was gone) runs into the card. The run summary counts these as *already applied*. Only Simplify's own card counts: a job description that says "if you have already applied..." does not.
 
-**Review the live forms (`autoapply run --review`).** The run keeps each filled form open in the tool's browser (up to `browser.keep_tabs_max`, default 15) and then opens the review queue in the same session; cards with an open form show **open tab**. Approving submits that tab as it stands, so there is no refill and you can switch to the tab and change anything by hand first. What you send is what is on the page, and the saved copy records it. Answers you give in *Needs input* are typed straight into the open tab (and into any other open tab asking the same question). A tab that is gone, older than `browser.tab_max_age_min` (default 4 h), or now has an empty required field is refilled as below. Hand edits made in a tab are not added to the answer bank. Scheduled runs keep the plain `autoapply run`, which closes each form after filling. Clicking **Open form** (or **Save & open the form to check**) brings the tool's browser window to the front of your screen, above the review page, with that form's tab showing, even if the window was minimised. **Approve & submit** does the same before it clicks Submit, and leaves the tab open afterwards, so you see the site's confirmation; close it when you like (*Approve all* raises the window once, then only switches tabs).
+**Review the live forms (`autoapply run --review`).** The run keeps each filled form open in the tool's browser (up to `browser.keep_tabs_max`, default 15) and then opens the review queue in the same session; cards with an open form show **open tab**. Approving submits that tab as it stands, so there is no refill and you can switch to the tab and change anything by hand first. What you send is what is on the page, and the saved copy records it. Answers you give in *Needs input* are typed straight into the open tab (and into any other open tab asking the same question). The form is never reloaded because something in it is empty: on Approve, a field that lost its value gets the planned value typed back in place (fields you changed by hand are left alone) and the resume is attached again. A required field nobody has an answer for leaves the form open, and the card says which field to fill there. An answer the form does not take is named in the message, for you to put in by hand; the form stays as it is. Only a tab that is gone, or older than `browser.tab_max_age_min` (default 4 h), is refilled as below. Hand edits made in a tab are not added to the answer bank. Scheduled runs keep the plain `autoapply run`, which closes each form after filling. Clicking **Open form** (or **Save & open the form to check**) brings the tool's browser window to the front of your screen, above the review page, with that form's tab showing, even if the window was minimised. **Approve & submit** does the same before it clicks Submit, and leaves the tab open afterwards, so you see the site's confirmation; close it when you like (**Approve all Ready** raises the window once, then only switches tabs).
+
+**Save & open is quick.** Your answer goes into this form first and the form comes to the front; other open forms that ask the same question get the answer in the background (the message says how many). A form whose tab is gone is reopened by typing in its saved fill plan, including what Simplify filled the first time, without waiting for Simplify: seconds instead of a full autofill. If the page does not match the plan, it is refilled the usual way with Simplify.
 
 Otherwise approval **replays** the form, because filled tabs don't survive hours of waiting. Replay reopens the page, runs Simplify again, and re-applies your saved answers and Claude's answers without new Claude calls. It then checks that every planned value is present before clicking Submit. If anything differs, the application goes to Stuck with the reason.
 
 Each submission is saved under `submissions\<date>_<company>_<title>_<id>\`. The folder holds `form.png`, `after_submit.png`, `fields.json`, the resume and any cover letter, `job.txt` and `meta.json`.
+
+### Batches: Fill next
+
+The top of every page in the app has a number box and **Fill next**. Type how many (1-200) and click it: Cygnus looks at and fills the next postings in the same browser, exactly like `autoapply run --limit N`, and the page tells you when they are done. Review them, then click **Fill next** again for the next batch.
+
+**How many get filled.** The number is how many applications to fill, where the postings allow it. Cygnus fetches and scores that many new postings first. When fewer pass (below your fit cutoff, removed from the board, a blocker such as no visa sponsorship, the per-company limit), it fetches and scores more, until that many can be filled. It stops at three times the number scored in one batch, to bound Claude costs; **Settings → Run & company limits → Look further when few pass** sets that (*No* = look at only the number asked, *Up to 2×*, *3×* or *5×*). `autoapply run --limit N` and the overnight fill work the same way. When a batch still fills fewer, its message says where the rest went: *Batch done: filled 3 of 10 (2 ready, 1 need your answers, 0 stuck). The rest: 6 below your fit cutoff, 2 no visa sponsorship, 1 removed job(s).* Postings below the cutoff are held, not dropped: they are filled later if you lower the cutoff or a better-matching resume raises their score.
+
+- The health check runs once per session, not before each batch. `autoapply run --review` has already run it; in a session started with `autoapply review` (or the Cygnus app icon), it runs before the first batch, without opening a second browser.
+- One batch at a time. While one is filling, the buttons that act on applications (Approve, Open form, Reject, …) wait, and the page says so. Saving answers in Needs input still works; they are typed into the open forms as soon as the batch is done.
+- The number you typed is remembered for the session; `autoapply run --review --limit N` starts with N.
+- **Automatic next batch.** With **Keep going** on (next to Fill next), the next batch starts by itself as soon as Ready and Needs input are empty, with the same number. That works once you have clicked Fill next, and also in a session opened with the Cygnus app icon as soon as you work through the queue (approve, reject, I submitted it, Job removed, Give up). Just opening the app never starts filling. Stuck applications do not hold it up, nor Ready cards of a paused company (Approve all leaves those); a form waiting for the security code from your email does, so the code goes in before the browser gets busy. The batch row always says what the next batch waits for (*Next batch: once the 3 card(s) in Ready / Needs input are done*, or *Automatic batches are off: you clicked Stop*). Switch Keep going off to stop after the batch that is filling. A batch whose new jobs all missed your fit cutoff does not stop it (the next jobs may pass); three such batches in a row do. One form where Simplify's panel does not appear goes to Stuck without stopping the batch; three in a row do stop it. Automatic batches also stop when nothing is left to fill, you click **Stop**, or the budget or the health check stops a batch; **Fill next**, or switching Keep going off and on, starts them again.
+- **Stop** replaces Fill next while a batch fills: the forms already open finish, no new one starts and no next batch follows. The others wait for the next Fill next. The row shows how far the batch is (*7 of 10 filled*).
+- **Fill again** (a yellow or blue card) fills that application again from the start right away, with your saved answers, without waiting for a batch: the card comes back when it is done. Clicked while a batch fills, it goes right after that batch, before any next one.
+- The top of the app is two fixed rows: the pages, then the batch row (Fill next or Stop, Keep going, what the batch is doing, *Sent today* and this month's spend). Long messages are cut short there; hover for the full text.
+- **When a batch is done** the page plays a short chime, shows a desktop notification (your browser asks once whether Cygnus may notify you, on your first Fill next) and marks the tab title, so you can work in another window meanwhile.
+- **Sent today** next to it counts the applications sent since midnight (in test mode: approved without sending); with a [daily goal](#daily-goal-and-streak) it shows the goal and a progress bar.
+- **Start the next batch early.** Settings → Review & daily goal → *Start the next batch*: *When 5 or fewer are left* starts the automatic batch while you still have cards to review, so the queue never runs dry. Approve waits while a batch fills (reviewing, answering and the Questions page keep working), so pick a number that leaves you a few to read meanwhile.
+
+### Daily goal and streak
+
+Set **Daily goal** in Settings → Review & daily goal (5 to 100 a day). The top of the app then shows *Sent today 14 / 30* with a progress bar, and **🔥 N-day streak**: the days in a row that reached the goal (today counts once it is reached). The first time you reach the goal each day the app shows a short cheer and chimes. In test mode it counts applications approved without sending.
+
+### Questions page
+
+**Questions** lists every open question across the yellow cards once, with how many forms ask it and which companies. Answer it once and it goes into every form that asks it, and into your saved answers for future forms; forms with all their questions answered turn green. Leave a question empty to answer it later. A question pre-filled from your work preferences or a similar saved answer says where it came from. Uploads and repeated sections (each job of a work history, say) stay on their card. Answers are typed into the open forms in the background.
+
+### Answers page
+
+**Answers** in the app lists every saved answer, newest first, with a filter box. Change an answer (Yes / No buttons for yes/no questions, a text box for the rest) and click **Save**, or **Delete** it so the question goes to Needs input again. The previous `answers.yaml` is kept as `answers.yaml.bak` on each change. Entries a hand edit made unreadable are reported, and left in the file for you to fix. It does the same as `autoapply answers edit`, without Notepad.
+
+**Import from Simplify** (or `autoapply answers import-simplify`) reads Simplify in the tool's browser:
+
+- **Saved answers** (the answers Simplify remembers from past forms) that Cygnus does not have yet are added, marked "from Simplify", so those questions are filled without asking you.
+- Answers you already have are kept as yours.
+- Work authorization, visa and self-identification questions are left out: your profile answers those.
+- **Visa check:** Simplify's own work authorization and sponsorship answers are compared with yours. If they disagree, you are told to fix them at simplify.jobs > Profile (Cygnus corrects them on each form anyway, but Simplify then stops filling them wrong).
+- Simplify must be signed in. The previous `answers.yaml` is kept as `answers.yaml.bak`.
+
+### Status page
+
+**Status** shows what is waiting, applications sent this month, Claude spend against your budget, the last run's numbers (found, filtered, scored, filled, time and cost), postings by state and pending write-backs. **Check again** runs the health check (profile, resumes, Claude key and budget, GitHub, Discord, mail, job sources) and lists each as PASS, NOTE or FAIL; it does not start a second browser. A passed check counts for Fill next, so the next batch does not check again.
+
+### Companies page
+
+**Companies** in the app lists the paused companies (yours and the automatic ones from *Run & company limits*) with a **Resume** button, and the companies with postings waiting, most first, with how many are waiting and how many you have sent. **Pause 30 days** on a row pauses that company; **Pause a company** above it takes any name (pick from the list as you type) and 7 to 90 days. The filter box narrows the list. It does the same as `autoapply companies pause|resume`, and works while a batch is filling (the batch that is running keeps the companies it started with).
+
+### Settings page
+
+**Settings** in the app shows every setting with the value in use, grouped by what it is for, with a line on what each does. A grey *default* tag marks a built-in value that is not in your `profile.yaml` yet.
+
+- You pick rather than type: checkboxes for tiers, roles and job sites, Yes / No / Ask me for work preferences, dropdowns for numbers and models, time pickers for the schedule. Metro areas show only when *Location* is *Only some metro areas*. Timeouts, the review port and model prices are folded under **Advanced** in their section.
+- Change values and click **Save changes**. Only what you changed is written to `profile.yaml`; the previous file is kept as a dated backup (`profile.yaml.<date>.bak`), as with `autoapply setup`.
+- A value that would not load (a letter where a number goes, a cutoff over 100, a schedule time not in HH:MM) is not saved; the page says which one and why.
+- Saved settings are used from the next batch. Discord, the mailbox and the review port take effect the next time you start Cygnus. After changing the schedule, run `autoapply schedule install` once.
+- Work authorization, job sources and resumes are shown but changed with `autoapply setup preferences`, `setup sources` and `setup resumes`: setup confirms your visa answers before saving them, checks the GitHub token and reads resume files.
+- Settings cannot be saved while a batch is filling.
 
 ### Write-back to job-monitor
 
@@ -170,7 +244,7 @@ A Workday application is several pages: My Information, My Experience, Applicati
 
 ### After Submit
 
-**Submitting on the site yourself.** During `autoapply review` or `run --review`, Cygnus checks the application tabs open in its own browser every couple of seconds. When one shows the site's confirmation, the application is recorded: the terminal prints it, its card leaves the open review page and it appears in *History*. Leave the tab open for a moment after submitting. Cygnus cannot see your everyday browser, so for an application sent there click **I submitted it**.
+**Submitting on the site yourself.** While the review app is open, Cygnus checks the application tabs open in its own browser every couple of seconds, also while a batch is filling. When one shows the site's confirmation, the application is recorded: the terminal prints it, its card leaves the open page and it appears in *History*. It counts as working through the queue for **Keep going**. Leave the tab open for a moment after submitting. Cygnus cannot see your everyday browser, so for an application sent there click **I submitted it**.
 
 **Never sent twice.** Cygnus records the moment it clicks Submit, before the click. Once that is recorded, the application is never sent again unless you say so:
 
@@ -262,27 +336,34 @@ What it reads:
 
 `autoapply mail recent` lists the sender and subject (never the body) of recent Greenhouse, Ashby and Workday emails, which helps when a code or link isn't found. To stop, set `mail.enabled: false`, or delete the app password in your Google account.
 
-### Simplify, one form at a time
+### Simplify, every form at once
 
 Simplify has a setting, *Continue and submit automatically*, that would click Continue, or Submit, by itself. Cygnus switches it off every time it starts the browser. If it can't be switched off, the run stops instead of risking an application you did not approve.
 
-Several forms are filled in parallel (`browser.parallel_tabs`), but Simplify works on one at a time. Simplify pauses while its tab is hidden, so each form comes to the front of the tool's browser for its turn. Cygnus waits for Simplify's own "finished" status. If Simplify doesn't report one, it falls back to watching the Autofill button and the form.
+Several forms are open at once (`browser.parallel_tabs`), and Simplify fills all of them together (**Fill all at once**, `browser.parallel_fill`, on by default):
 
-**While you are filling a form yourself**, during `run --review`, Cygnus stays out of the way. When you type, click or scroll in a form that is already filled, no other form opens or comes to the front until you have paused for 15 seconds (`browser.wait_while_you_type_s`; 0 turns this off). The terminal says so once, and the wait does not count against a form's time limit. Forms already past Simplify go on in the background.
+- **Background tabs.** Simplify itself pauses a fill while its tab is hidden. When the tool's browser starts, Cygnus switches that pause off in its own copy of Simplify (`extensions/simplify`, one line of `contentScriptMain.js`; your normal Chrome is not touched). No tab is pulled to the front, and Workday applications no longer wait for each other. Turn the setting off to restore Simplify's original file and go back to one form at a time, in front.
+- **A new Simplify version** whose code Cygnus does not recognise is left as it is, and forms take turns in front as before. The health check (Status page) says so under "parallel fill".
+- **Starting a fill.** Cygnus starts Simplify with the same message as Simplify's own Alt+Shift+F shortcut, so it works whether or not the panel is open or drawn. If the message is not taken, it clicks the Autofill button as before.
+
+Cygnus waits for Simplify's own "finished" status. If Simplify doesn't report one, it falls back to watching the Autofill button and the form.
+
+**While you are filling a form yourself**, Cygnus stays out of the way. When you type, click or scroll in a form that is already filled, a running batch opens no new tab and brings none to the front until you have paused for 15 seconds (`browser.wait_while_you_type_s`; 0 turns this off). The terminal says so once, and the wait does not count against a form's time limit. Forms already open go on in the background.
 
 ### Speed
 
 Two settings decide how much happens at once. Neither changes what goes into a form. `autoapply setup speed` asks for both.
 
 - **Scoring and fetching.** Job pages are fetched 6 at a time, and Claude scores `llm.parallel_calls` postings at a time (default 4; 1 = one at a time). The results and decisions are the same as one at a time.
-- **Browser windows** (`browser.windows`, default 1). Simplify only works in the front tab of a window: it pauses whenever its tab is hidden. One window therefore means one form in Simplify's hands at a time, and one Workday application, which keeps the front for its whole walk. With `windows: 2` or `3`, each window has its own front, so that many forms (and Workday walks) fill truly at once.
-  - Keep the windows open. Moving them, or letting other windows cover them, is fine; minimising them is not.
-  - `browser.parallel_tabs` is the total number of forms open at once across all windows, so keep it at least as high as `windows`.
-  - **Safety net.** If Simplify can't work in a second window (minimised, or your PC reports it hidden), that form isn't marked Stuck. It goes back in the queue for the first window, the rest of the run uses one window, and you get one warning. If you see that warning often, set `windows: 1`.
+- **Forms open at once** (`browser.parallel_tabs`, default 3). The tool uses one browser window, and Simplify fills every open form at the same time (see above). With **Fill all at once** off, Simplify fills one form at a time in front while Claude works on the others, and one Workday application runs at a time. Keep the window open; moving it, covering it or minimising it is fine. An old `browser.windows` line in `profile.yaml` is ignored.
 
 ### US-person-only employers
 
 With `visa.skip_us_person_roles: true`, postings at employers where nearly every role needs US citizenship, US-person status or a clearance are skipped before anything is fetched or scored. That covers defense, space and national labs, for example Anduril, SpaceX, Lockheed Martin, RTX and Booz Allen. The list is in `autoapply/us_person.py`. Add employers with `visa.us_person_companies_add` and exempt them with `visa.us_person_companies_remove`. A change takes effect on the next run, including for postings already skipped this way. These skips are not written back to job-monitor.
+
+### Overnight fill
+
+**Status → Overnight fill** sets up a fill while you sleep. **Turn on: every day at 06:30, 50 applications** sets *Schedule* to once a day at 06:30 with 50 applications and registers it with Windows Task Scheduler (waking the PC if it is asleep). It fills and queues; nothing is sent. In the morning, open the app: the Queue says how many were filled, ready to approve. Change the time or size in Settings → Schedule, then click **Install / update the schedule in Windows**; **Remove it** takes it out of Windows. Close the Cygnus app at night (Ctrl+C in its PowerShell window, or close that window): while it is open it holds the run lock and the scheduled run is skipped. The PC must be on or asleep, not shut down, and you signed in.
 
 ### Scheduling
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..ats import application_url, form_hints, parse_key
 from ..config import Profile
-from ..ledger import ERROR, FILLING, NEEDS_INPUT, READY, SCORED, STUCK
+from ..ledger import CLOSED, ERROR, FILLING, NEEDS_INPUT, READY, SCORED, STUCK
 from ..llm import BudgetExceeded, LLMError, LLMUnavailable
 from ..llm.answer import answer_fields
 from ..llm.cover_letter import render_pdf, write_cover_letter
@@ -200,6 +200,25 @@ async def detect_blockers(page) -> str | None:
 
 
 # ------------------------------------------------------------- one form --
+# what boards show for a removed job; checked only on a page with no file field
+# (every application form has one for the resume), so a form that merely says these words is safe
+GONE_TEXT = re.compile(r"(doesn.t|does not) exist|no longer (available|accepting|open|posted|active)"
+                       r"|(position|job|role) (has been|is) (filled|closed)|job (is )?(closed|not found)"
+                       r"|page not found|couldn.t find (anything|that job|the job|this job)", re.I)
+
+
+async def posting_gone(page) -> bool:
+    """True when the page is a job board's "this job is gone" page, not a form."""
+    with contextlib.suppress(Exception):
+        if await page.locator("input[type=file]").count():
+            return False
+        if "error=true" in page.url:              # Greenhouse sends a closed job to the board list
+            return True
+        text = await page.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''")
+        return bool(GONE_TEXT.search(text or ""))
+    return False
+
+
 def form_url(ctx, posting_key: str) -> str:
     override = getattr(ctx, "form_url_for", None)
     return override(posting_key) if override else application_url(parse_key(posting_key))
@@ -218,6 +237,8 @@ async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
         await page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:  # noqa: BLE001 - networkidle never settling is normal on some boards
         pass
+    if await posting_gone(page):
+        raise Stuck("posting_gone", "the job board says the posting is no longer there")
     if not await page.locator("input, textarea, select").count():
         raise Stuck("form_not_found", "no form fields on the application page")
     blocker = await detect_blockers(page)
@@ -225,33 +246,23 @@ async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
         raise Stuck(blocker, "the page asks for a CAPTCHA or a login before the form")
 
 
-_simplify_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Lock]]" = \
+SIMPLIFY_FAILS_MAX = 3      # forms in a row where Simplify's panel did not come, before a run stops
+
+_simplify_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = \
     weakref.WeakKeyDictionary()
 
 
-# the browser window this form works in (browser.windows): set by each fill worker
-_window: contextvars.ContextVar[int] = contextvars.ContextVar("browser_window", default=0)
-
-
-class WindowHidden(Exception):
-    """A second window is not visible (minimised, or covered on a PC that reports it), so
-    Simplify would wait there forever. The form goes back to the first window."""
-
-
-# what Simplify waiting in a hidden window looks like by the time the form gives up
-WINDOW_STALLS = ("simplify_did_not_fill", "simplify_not_ready")
-
-
 def simplify_turn() -> asyncio.Lock:
-    """One form at a time per window gets Simplify. Simplify pauses its filling while its
-    tab is hidden (`document.visibilityState`, VERIFIED in the 3.1.10 and 3.1.11 content
-    scripts), and only the front tab of a window is visible, so each form takes its turn
-    in front of its window."""
-    per_window = _simplify_locks.setdefault(asyncio.get_running_loop(), {})
-    w = _window.get()
-    if w not in per_window:
-        per_window[w] = asyncio.Lock()
-    return per_window[w]
+    """One form at a time gets Simplify, when forms take turns (see parallel). Simplify
+    pauses its filling while its tab is hidden (`document.visibilityState`, VERIFIED in the
+    3.1.10 and 3.1.11 content scripts), so each form takes its turn in front."""
+    return _simplify_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
+def parallel(ctx) -> bool:
+    """Every open form gets Simplify at once: the tool's copy of the extension had its
+    hidden-tab pause switched off when the browser started (launch.set_parallel)."""
+    return bool(getattr(ctx, "simplify_parallel", False))
 
 
 # the running form's time book: waiting for another form's turn does not count against its limit
@@ -275,6 +286,17 @@ def _booked_as_waiting():
             t["waited"] = t.get("waited", 0.0) + time.monotonic() - t.pop("waiting_since")
 
 
+async def watch_user(ctx) -> UserActivity:
+    """The session's one UserActivity (batches follow each other in it), listening in every
+    form that is open for review now, whichever batch or click opened it."""
+    if ctx.user_activity is None:
+        ctx.user_activity = UserActivity(0)
+    ctx.user_activity.idle_s = ctx.profile.browser.wait_while_you_type_s
+    for page in list(ctx.live_tabs().values()):
+        await ctx.user_activity.watch(page)
+    return ctx.user_activity
+
+
 async def let_user_finish() -> None:
     """Before a background fill opens a tab or brings one to the front: wait while the user
     is working in one of the forms kept open. Does not count against the form's time limit."""
@@ -285,8 +307,12 @@ async def let_user_finish() -> None:
 
 
 @contextlib.asynccontextmanager
-async def my_turn(note: str):
-    """Hold Simplify's turn; the wait for it is booked as waiting, not as filling."""
+async def my_turn(note: str, ctx=None):
+    """Hold Simplify's turn; the wait for it is booked as waiting, not as filling.
+    Nothing to wait for when forms fill at once."""
+    if parallel(ctx):
+        yield
+        return
     turn = simplify_turn()
     if turn.locked():
         log.info(note)
@@ -332,25 +358,13 @@ async def open_workday(ctx, page, posting_key: str) -> None:
         raise Stuck("page_load_failed", str(e).splitlines()[0][:200]) from e
 
 
-async def check_window_visible(page) -> None:
-    """In a second window, a hidden tab after coming to the front means the window itself is
-    minimised or covered: Simplify would wait there until the form timed out."""
-    if _window.get() > 0:
-        try:
-            hidden = await page.evaluate("document.visibilityState") == "hidden"
-        except Exception:  # noqa: BLE001
-            hidden = False
-        if hidden:
-            raise WindowHidden("the window is minimised or hidden")
-
-
 async def run_simplify(ctx, page, hints: dict) -> None:
-    async with my_turn("    waiting for Simplify (one form at a time)"):
-        try:
-            await page.bring_to_front()
-        except Exception:  # noqa: BLE001 - a tab that cannot come forward still gets its try
-            log.debug("could not bring the tab to the front")
-        await check_window_visible(page)
+    async with my_turn("    waiting for Simplify (one form at a time)", ctx):
+        if not parallel(ctx):
+            try:
+                await page.bring_to_front()
+            except Exception:  # noqa: BLE001 - a tab that cannot come forward still gets its try
+                log.debug("could not bring the tab to the front")
         await stop_if_applied(page)
         mock = getattr(ctx, "simplify_mock", None)
         try:
@@ -416,9 +430,8 @@ async def fill_one(ctx, bs, posting_key: str, check_consistency: bool = False,
     desc = det.get("description_text") or ""
     posting = dict(row.data)
     track = track if track is not None else {}
-    w = _window.get()
     await let_user_finish()
-    page = await bs.new_page(w) if w else await bs.new_page()
+    page = await bs.new_page()
     track["page"] = page
     try:
         if hints.get("workday"):
@@ -635,42 +648,40 @@ def record_stuck(ctx, key: str, reason: str, stats, resume_file: str | None = No
     stats[STUCK] += 1
 
 
+def record_gone(ctx, key: str, detail: str, stats=None) -> None:
+    """The job was taken down: close it here and mark it skipped in the job tracker."""
+    from ..writeback import skip_change
+    ctx.ledger.set_state(key, CLOSED, "posting_removed", detail[:300])
+    if stats is not None:
+        stats["closed"] += 1
+    if ctx.writeback is not None:
+        ctx.writeback.queue(key, skip_change("posting_removed"))
+
+
 # --------------------------------------------------------- worker pool --
 async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
     from .launch import BrowserSession
     from ..pipeline import fail
     led = ctx.ledger
-    user = UserActivity(ctx.profile.browser.wait_while_you_type_s)
+    user = await watch_user(ctx)
     # newest first, as selected; Workday last: each one holds the browser's front for its
     # whole walk, so single-page forms go first instead of waiting behind it
     pending = [k for k in keys if not k.startswith("workday:")] + [k for k in keys if k.startswith("workday:")]
     busy: set[str] = set()                    # companies with a form in flight
-    busy_keys: dict[str, int] = {}            # the postings in flight -> the window each is in
-    state = {"stop": None, "probe_done": not getattr(ctx, "simplify_probe_pending", False),
-             "windows": 1, "one_window": False}
+    busy_keys: set[str] = set()               # the postings in flight
+    state = {"stop": None, "probe_done": not getattr(ctx, "simplify_probe_pending", False)}
 
     def company(k: str) -> str:
         return (led.get(k).get("company") or k).strip().lower()
 
     total = len(pending)
     done = {"n": 0}
-
-    def back_to_first_window(key: str, why: str) -> None:
-        """Simplify could not work in a second window: this form goes back in the queue for
-        the first window, and the rest of the run uses one window (nothing is lost)."""
-        led.set_state(key, SCORED, None, "requeued: filled in the first browser window instead")
-        pending.insert(0, key)
-        done["n"] -= 1
-        if not state["one_window"]:
-            state["one_window"] = True
-            msg = (f"Simplify could not work in a second browser window ({why}); this run goes on with "
-                   "one window. Keep the Cygnus windows open (not minimised), or set browser.windows: 1.")
-            log.warning(msg)
-            ctx.notifier.warn(msg)
+    ctx.fill_progress = {"done": 0, "total": total}      # for the review page's "3 of 10 filled"
 
     async def handle(bs, key):
         row = led.get(key)
         done["n"] += 1
+        ctx.fill_progress = {"done": done["n"], "total": total}
         if key.startswith("workday:"):
             from .workday import account_blocked, company_of
             if account_blocked(ctx, key):          # sign-in there failed earlier in this run
@@ -702,13 +713,10 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
                 stats["corrected"] += 1
             log.info("    -> %s", "Ready" if out.lane == READY else
                      f"Needs input ({len(out.missing)} question(s): {', '.join(m['label'][:40] for m in out.missing[:3])})")
+            state["simplify_fails"] = 0
             if not state["probe_done"] or not state.get("marked"):
                 state["probe_done"] = state["marked"] = True
                 _mark_simplify_good(ctx)
-        except WindowHidden as e:
-            page = getattr(e, "page", None)
-            log.info("    -> this window is hidden; back to the first window")
-            back_to_first_window(key, str(e))
         except AlreadyApplied as e:
             from .submit import record_already_applied
             page = getattr(e, "page", None)
@@ -717,17 +725,22 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             stats["already_applied"] += 1
         except Stuck as e:
             page = getattr(e, "page", None)
-            if _window.get() > 0 and (e.reason in WINDOW_STALLS or (
-                    e.reason == "timed_out" and "Simplify" in str(track.get("step", "")))):
-                log.info("    -> Simplify stalled in window %d; back to the first window", _window.get() + 1)
-                back_to_first_window(key, f"{e.reason} in window {_window.get() + 1}")
+            if e.reason == "posting_gone":         # nothing to fill: skip it for good, not Stuck
+                log.info("    -> Job removed, skipped: %s", e)
+                record_gone(ctx, key, str(e), stats)
                 return
             log.info("    -> Stuck: %s", e)
             record_stuck(ctx, key, str(e), stats, screenshot=await _shot(ctx, page, key))
             if not state["probe_done"] and e.reason.startswith("simplify"):
                 state["stop"] = f"Simplify was updated and autofill failed on the probe form: {e}"
-            elif e.reason in ("simplify_logged_out", "simplify_missing", "simplify_consent", "simplify_not_ready"):
+            elif e.reason in ("simplify_logged_out", "simplify_consent"):
                 state["stop"] = f"Simplify is not usable: {e}"
+            elif e.reason in ("simplify_missing", "simplify_not_ready"):
+                # one board's page without Simplify's panel is that form's problem (Stuck); only
+                # several in a row, with none filled in between, says Simplify itself is down
+                state["simplify_fails"] = state.get("simplify_fails", 0) + 1
+                if state["simplify_fails"] >= SIMPLIFY_FAILS_MAX:
+                    state["stop"] = f"Simplify is not usable ({SIMPLIFY_FAILS_MAX} forms in a row): {e}"
         except BudgetExceeded as e:
             page = getattr(e, "page", None)
             led.set_state(key, SCORED, None, "requeued: budget")
@@ -761,17 +774,16 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
                 else:
                     await page.close()
 
-    async def worker(bs, i: int):
+    async def worker(bs):
         while not state["stop"]:
-            # each worker fills in its own window (browser.windows), back in the first once
-            # Simplify could not work in another
-            _user.set(user)
-            w = 0 if state["one_window"] else i % state["windows"]
-            _window.set(w)
+            if getattr(ctx, "stop_requested", False):
+                # you clicked Stop in the review app: the forms already open finish, no new one starts
+                state["user_stop"] = True
+                return
             # one in-flight form per company (§8.1); asyncio is single-threaded,
             # so nothing can slip in between this check and busy.add()
-            # one company at a time, and one Workday application per window (it needs the front)
-            wd_busy = any(b.startswith("workday:") and bw == w for b, bw in busy_keys.items())
+            # one company at a time, and one Workday application at a time (it needs the front)
+            wd_busy = not parallel(ctx) and any(b.startswith("workday:") for b in busy_keys)
             key = next((k for k in pending if company(k) not in busy
                         and not (wd_busy and k.startswith("workday:"))), None)
             if key is None:
@@ -782,12 +794,12 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             pending.remove(key)
             co = company(key)
             busy.add(co)
-            busy_keys[key] = w
+            busy_keys.add(key)
             try:
                 await handle(bs, key)
             finally:
                 busy.discard(co)
-                busy_keys.pop(key, None)
+                busy_keys.discard(key)
 
     async def go(bs):
         if not state["probe_done"] and pending:
@@ -795,15 +807,18 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             await handle(bs, pending.pop(0))
         if state["stop"]:
             return
-        state["windows"] = getattr(bs, "window_count", 1)
         n = max(1, ctx.profile.browser.parallel_tabs)
-        await asyncio.gather(*(worker(bs, i) for i in range(n)))
+        await asyncio.gather(*(worker(bs) for _ in range(n)))
 
-    if session is not None:
-        await go(session)
-    else:
-        async with BrowserSession(ctx) as bs:
-            await go(bs)
+    token = _user.set(user)
+    try:
+        if session is not None:
+            await go(session)
+        else:
+            async with BrowserSession(ctx) as bs:
+                await go(bs)
+    finally:
+        _user.reset(token)
     if stats.get("corrected"):
         msg = (f"On {stats['corrected']} form(s) Simplify's work authorization / sponsorship answer disagreed "
                "with your visa answers; the tool used yours (marked on the card). Fix your Simplify profile "
@@ -814,6 +829,9 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
         stats["stopped"] = state["stop"]
         log.error("run stopped: %s", state["stop"])
         ctx.notifier.alert(state["stop"])
+    elif state.get("user_stop") and pending:
+        stats["stopped_by_you"] = len(pending)
+        log.info("stopped by you: %d application(s) not started, they wait for the next batch", len(pending))
 
 
 async def _shot(ctx, page, key: str) -> str | None:

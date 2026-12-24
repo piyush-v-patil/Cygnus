@@ -72,6 +72,22 @@ def test_only_real_input_in_a_watched_tab_counts(tmp_path, make_ctx):
 
 @needs_browser
 @pytest.mark.browser
+def test_forms_kept_from_an_earlier_batch_are_watched_too(lctx):  # noqa: F811
+    seed(lctx, GH)
+
+    async def go():
+        async with BrowserSession(lctx) as bs:
+            await fill_many(lctx, [GH], RunStats(), session=bs)
+            await fill_many(lctx, [], RunStats(), session=bs)            # the next batch
+            assert not lctx.user_activity.busy() and fill._user.get() is None
+            await lctx.open_tabs[GH].type("#question_101", "x")
+            await asyncio.sleep(0.3)
+            assert lctx.user_activity.busy()
+    asyncio.run(go())
+
+
+@needs_browser
+@pytest.mark.browser
 def test_the_next_form_waits_while_the_user_types_in_a_finished_one(lctx, monkeypatch):  # noqa: F811
     lctx.profile.browser.parallel_tabs = 1
     lctx.profile.browser.wait_while_you_type_s = 1.5

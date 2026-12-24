@@ -13,6 +13,22 @@ def _waiting(ctx) -> Counter:
     return Counter(r.get("company") or "?" for r in ctx.ledger.postings_in(WAITING))
 
 
+def company_rows(ctx, limit: int = 200) -> list[dict]:
+    """Companies with postings waiting, most first: for the review app's Companies page.
+    Each: name, waiting, sent (ever), and the pause covering it, if any."""
+    from .companies import paused_in
+    active = pauses(ctx)
+    sent = Counter(r[0] or "?" for r in ctx.ledger.db.execute(
+        "SELECT p.company FROM applications a JOIN postings p USING(posting_key) "
+        "WHERE p.state IN ('submitted', 'submitted_manual')"))
+    out = []
+    for c, n in _waiting(ctx).most_common(limit):
+        hit = paused_in(active, c)
+        out.append({"name": c, "waiting": n, "sent": sent.get(c, 0),
+                    "paused": until_text(hit, c) if hit else "", "pause_name": hit["name"] if hit else ""})
+    return out
+
+
 def companies_command(ctx, action: str, name: str | None, days: int) -> int:
     if action in ("pause", "resume") and not name:
         print(f"Which company? e.g. `autoapply companies {action} \"capital one\"`.")
