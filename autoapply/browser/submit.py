@@ -310,8 +310,16 @@ async def _workday_ready_page(ctx, bs, app: dict, page, age: float | None = None
     raise workday.ReviewFirst(await replay(ctx, bs, app))
 
 
-async def shows_confirmation(page, ats_name: str, hints: dict) -> bool:
-    """The tab is on the board's "application received" page (sent from it already)."""
+# an application form that is still on the page, whatever its address says (a company
+# called "Success" has /success/ in every link)
+FORM_THERE = "input[type=file], button:has-text('Submit'):visible, input[type=submit][value*='submit' i]:visible"
+
+
+async def shows_confirmation(page, ats_name: str, hints: dict, strict: bool = False) -> bool:
+    """The tab is on the board's "application received" page (sent from it already).
+
+    `strict` is for recording it without anyone having clicked anything here: the
+    confirmation must be visible, and an address alone does not count while a form is up."""
     if page is None or page.is_closed():
         return False
     try:
@@ -319,9 +327,11 @@ async def shows_confirmation(page, ats_name: str, hints: dict) -> bool:
             from .workday import state
             return await state(page) == "submitted"
         css = SUCCESS_CSS.get(ats_name)
-        if css and await page.locator(css).count():
-            return True
-        if SUCCESS_URL.search(page.url or ""):
+        if css:
+            shown = page.locator(css)
+            if await (shown.locator("visible=true") if strict else shown).count():
+                return True
+        if SUCCESS_URL.search(page.url or "") and not (strict and await page.locator(FORM_THERE).count()):
             return True
         if await page.locator(hints.get("submit") or GENERIC_SUBMIT).count():
             return False
@@ -330,8 +340,39 @@ async def shows_confirmation(page, ats_name: str, hints: dict) -> bool:
         return False
 
 
-async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
+async def record_sent_tab(ctx, posting_key: str, tab) -> dict:
+    """The application's tab shows the board's confirmation: record it. Sent by Cygnus if it
+    clicked Submit there earlier, otherwise by you. The tab stays open."""
+    led = ctx.ledger
+    if not led.submit_clicked(posting_key):
+        return await mark_manual(ctx, None, posting_key)
+    app = led.application(posting_key) or {}
+    sub = Path(app["submission_dir"]) if app.get("submission_dir") else submission_dir(
+        ctx.paths.submissions, dict(led.get(posting_key).data))
+    sent_file = sub / "fields.json"
+    sent = json.loads(sent_file.read_text(encoding="utf-8")) if sent_file.exists() else []
+    return await _record_submitted(ctx, posting_key, tab, sub, sent)
+
+
+async def _show(page, raise_window: bool) -> None:
+    """The application's tab in front; with `raise_window`, its window above the review page too."""
+    if page is None or page.is_closed():
+        return
+    if raise_window:
+        from .launch import show_window
+        await show_window(page)
+        return
+    try:
+        await page.bring_to_front()
+    except Exception:  # noqa: BLE001 - a closed tab simply is not shown
+        pass
+
+
+async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: bool = True) -> dict:
     """Approve & submit. Returns {"state": ..., "detail": ...}.
+
+    The form's tab comes to the front before Submit is clicked and stays open afterwards.
+    `raise_window=False` (Approve all, after the first) leaves the window where it is.
 
     Submit is never clicked twice for an application on its own: once clicked, a resend
     needs `force` (the user said it did not go out)."""
@@ -354,14 +395,10 @@ async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
     # sent from the kept tab already (by you, or by an earlier click): record it, never resend
     tab = ctx.open_tabs.get(posting_key) if ctx.has_live_tab(posting_key) else None
     if tab is not None and await shows_confirmation(tab, ref.ats, hints):
-        if led.submit_clicked(posting_key):
-            sub = Path(app["submission_dir"]) if app.get("submission_dir") else submission_dir(
-                ctx.paths.submissions, dict(row.data))
-            sent_file = sub / "fields.json"
-            sent = json.loads(sent_file.read_text(encoding="utf-8")) if sent_file.exists() else []
-            ctx.take_tab(posting_key)
-            return await _record_submitted(ctx, posting_key, tab, sub, sent)
-        await mark_manual(ctx, bs, posting_key)
+        await _show(tab, raise_window)
+        res = await record_sent_tab(ctx, posting_key, tab)
+        if res["state"] == SUBMITTED:
+            return res
         return {"state": SUBMITTED_MANUAL, "detail": "the open tab already shows the confirmation, "
                                                      "so it was recorded as sent by you"}
     clicked = led.submit_clicked(posting_key)
@@ -385,20 +422,19 @@ async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
     try:
         page = await get_ready_page(ctx, bs, app)
     except NeedsYou as e:
-        from .launch import show_window
-        await show_window(e.page)
+        await _show(e.page, raise_window)
         empty = ", ".join(p.split("'", 2)[1] if "'" in p else p for p in e.problems)
         return {"state": READY, "detail": f"Not sent: the form in the tool's browser has empty required "
                                           f"field(s): {empty}. Fill them there, then click Approve & submit again"}
     except ReviewFirst as e:
         # never submit pages the user has not had a chance to see
         ctx.remember_tab(posting_key, e.page)
-        from .launch import show_window
-        await show_window(e.page)
+        await _show(e.page, raise_window)
         return {"state": READY, "detail": "Workday's Review page is open in the tool's browser with your "
                                           "answers. Check it, then click Approve & submit again"}
     except AlreadyApplied as e:
-        return await record_already_applied(ctx, posting_key, e, getattr(e, "page", None))
+        await _show(getattr(e, "page", None), raise_window)
+        return await record_already_applied(ctx, posting_key, e, getattr(e, "page", None), keep_open=True)
     except Stuck as e:
         if e.reason == "posting_gone":
             from .fill import record_gone
@@ -407,6 +443,7 @@ async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
                 await e.page.close()
             return {"state": CLOSED, "detail": "the job was removed from the board, so it was skipped"}
         _stuck(ctx, posting_key, e, getattr(e, "page", None))
+        await _show(getattr(e, "page", None), raise_window)
         return {"state": STUCK, "detail": str(e)}
     except NeedsInputError as e:
         led.upsert_application(posting_key, missing=e.missing, fill_plan=e.plan, lane=NEEDS_INPUT)
@@ -414,8 +451,10 @@ async def submit(ctx, bs, posting_key: str, force: bool = False) -> dict:
             led.set_state(posting_key, NEEDS_INPUT, None, "Workday asked more questions")
         if getattr(e, "page", None) is not None:
             ctx.remember_tab(posting_key, e.page)
+            await _show(e.page, raise_window)
         return {"state": NEEDS_INPUT, "detail": f"Workday asked {len(e.missing)} more question(s)"}
 
+    await _show(page, raise_window)                  # you watch it being sent
     posting = dict(row.data)
     sub = submission_dir(ctx.paths.submissions, posting)
     await safe_screenshot(page, sub / "form.png")
@@ -498,8 +537,7 @@ async def _record_submitted(ctx, posting_key: str, page, sub, sent: list[dict]) 
     led.set_state(posting_key, SUBMITTED)
     if ctx.writeback is not None:
         ctx.writeback.queue(posting_key, applied_change())
-    ctx.take_tab(posting_key)
-    await page.close()
+    ctx.take_tab(posting_key)               # done with it, but it stays open for you to see
     return {"state": SUBMITTED, "detail": str(sub)}
 
 
@@ -634,9 +672,10 @@ def applied_day(when: str) -> date | None:
     return None
 
 
-async def record_already_applied(ctx, posting_key: str, err, page=None) -> dict:
+async def record_already_applied(ctx, posting_key: str, err, page=None, keep_open: bool = False) -> dict:
     """The form says you applied to this job before: recorded as submitted by you (on the
-    day it shows), written back to job-monitor, and never filled again."""
+    day it shows), written back to job-monitor, and never filled again. Its tab is closed
+    unless `keep_open` (you clicked Approve and are looking at it)."""
     led = ctx.ledger
     row = led.get(posting_key)
     app = led.application(posting_key) or {}
@@ -656,7 +695,7 @@ async def record_already_applied(ctx, posting_key: str, err, page=None) -> dict:
         ctx.writeback.queue(posting_key, applied_change(day))
     kept, _ = ctx.take_tab(posting_key)               # nothing left to do in its tab
     for p in {kept, page} - {None}:
-        if not p.is_closed():
+        if not keep_open and not p.is_closed():
             await p.close()
     return {"state": SUBMITTED_MANUAL, "detail": f"{err}; recorded as submitted, not filled again"}
 

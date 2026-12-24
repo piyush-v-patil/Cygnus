@@ -29,6 +29,7 @@ ICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect w
 TEMPLATES =Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 # a job source's link is only ever shown as a web link
 TEMPLATES.env.filters["web_url"] = lambda u: u if isinstance(u, str) and u.lower().startswith(("https://", "http://")) else ""
+WATCH_EVERY_S = 1.5       # how often open tabs are checked for a confirmation page
 LANE_TITLES = {READY: "Ready", NEEDS_INPUT: "Needs input", STUCK: "Stuck"}
 SOURCE_LABEL = {"simplify": "Simplify", "answer_bank": "Saved answer", "claude": "Claude", "user": "You",
                 "profile": "Your visa answers", "work_prefs": "Your work preferences",
@@ -83,6 +84,8 @@ class Session:
         self.refill_queue: list[str] = []  # Fill again clicked while a batch was filling: next up
         self.pending_typing: dict[str, list[dict]] = {}  # answers saved mid-batch, typed in after it
         self.health_ok = False             # the full health check passed once this session
+        self.events: list[str] = []        # recorded without a click here; open pages show them
+        self._unrecordable: set[str] = set()
 
     @property
     def stop_after(self) -> bool:
@@ -120,6 +123,71 @@ class Session:
         if self.bs is not None:
             await self.bs.__aexit__(None, None, None)
             self.bs = None
+
+    def worked(self) -> None:
+        """You are working through the queue: with Keep going on, emptying it starts the next batch
+        (also in a session opened with the app icon, where you have not clicked Fill next yet)."""
+        if self.keep_going and not self.auto_blocked:
+            self.auto_armed = True
+
+    async def record_sent_tabs(self) -> list[str]:
+        """Record the applications whose open tab now shows the board's confirmation: you
+        clicked Submit on the site itself. Returns the posting keys recorded."""
+        from ..ats import form_hints, parse_key
+        from ..browser.submit import record_sent_tab, shows_confirmation
+        led, done = self.ctx.ledger, []
+        for key, tab in list(self.ctx.live_tabs().items()):
+            if key in self._unrecordable or led.get(key).state not in LANES:
+                continue
+            ats = parse_key(key).ats
+            # looked at without the lock, so a tab that hangs never holds up your clicks
+            try:
+                if not await asyncio.wait_for(shows_confirmation(tab, ats, form_hints(ats), strict=True), 5):
+                    continue
+            except asyncio.TimeoutError:
+                continue
+            # a batch holds the lock from start to end but leaves the finished forms alone (and
+            # every action that would touch them is refused meanwhile): no waiting for it
+            async with contextlib.nullcontext() if self.filling else self.lock:
+                # an Approve that was running may have recorded it, or replaced the tab
+                if led.get(key).state not in LANES or self.ctx.open_tabs.get(key) is not tab:
+                    continue
+                try:
+                    res = await record_sent_tab(self.ctx, key, tab)
+                except Exception as e:  # noqa: BLE001 - its card stays, with "I submitted it"
+                    self._unrecordable.add(key)
+                    log.error("could not record %s as submitted: %s: %s", key, type(e).__name__, e, exc_info=e)
+                    continue
+            if res["state"] == SUBMITTED:
+                self.submitted += 1
+            else:
+                self.manual += 1
+            self.worked()
+            p = led.get(key)
+            msg = f"{p.get('company')} - {p.get('title')}: submitted on the site, recorded"
+            log.info("%s", msg)
+            self.events.append(msg)
+            done.append(key)
+        return done
+
+    async def watch(self) -> None:
+        """record_sent_tabs, over and over, for as long as the session lasts."""
+        while True:
+            await asyncio.sleep(WATCH_EVERY_S)
+            try:
+                await self.record_sent_tabs()
+            except Exception as e:  # noqa: BLE001 - e.g. the browser is closing; look again later
+                log.debug("looking for submitted tabs failed: %s: %s", type(e).__name__, e)
+
+    @contextlib.asynccontextmanager
+    async def watching(self):
+        task = asyncio.create_task(self.watch())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI:
@@ -252,7 +320,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "batch_short": sess.short_status() if sess.filling else "", "refill_queue": len(sess.refill_queue),
             "goal": rv.daily_goal, "streak": streak(sent_by_day(ctx), rv.daily_goal) if rv.daily_goal else 0,
             "notify_ready_at": rv.notify_ready_at, "n_questions": len(question_groups()),
-            "live_tabs": len(ctx.live_tabs()), **kw})
+            "live_tabs": len(ctx.live_tabs()), "events_seen": len(sess.events), **kw})
 
     def queue_cards(only: str | None = None) -> list[dict]:
         """Every card waiting for you, in one list: Ready first (quick approvals), then
@@ -328,6 +396,13 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
     async def icon():
         from fastapi.responses import Response
         return Response(ICON_SVG, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/live")
+    async def live(since: int = 0):
+        """Polled by open pages with cards: the applications still waiting, and what was
+        recorded from the site's own tab since the page last asked."""
+        return JSONResponse({"waiting": [a["id"] for ln in LANES for a in ctx.ledger.applications_in_lane(ln)],
+                             "events": sess.events[max(0, since):], "seen": len(sess.events)})
 
     @app.get("/history", response_class=HTMLResponse)
     async def history(request: Request, q: str = ""):
@@ -495,14 +570,16 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             raise HTTPException(404)
         return _active(a["posting_key"])
 
-    async def _submit(key: str, force: bool = False) -> str:
+    async def _submit(key: str, force: bool = False, raise_window: bool = True) -> str:
         from ..browser.submit import submit
         async with held():
             _active(key)                               # another click may have finished it meanwhile
             bs = await sess.browser()
-            res = await submit(ctx, bs, key, force=force)
+            res = await submit(ctx, bs, key, force=force, raise_window=raise_window)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
+        elif res["state"] == SUBMITTED_MANUAL:
+            sess.manual += 1
         p = ctx.ledger.get(key)
         return f"{p.get('company')} — {p.get('title')}: {res['state']} ({res['detail']})"
 
@@ -529,7 +606,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                 held.append(company or a["posting_key"])
                 continue
             try:                                       # each still submits on its own
-                msgs.append(await _submit(a["posting_key"]))
+                # the window comes up once; after that only the tabs change inside it
+                msgs.append(await _submit(a["posting_key"], raise_window=not msgs))
                 active = pauses(ctx)               # that one may have taken it to limits.company_max
             except Gone:
                 continue
@@ -596,9 +674,13 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         """The security code a board emailed after Submit: type it in the kept tab and submit."""
         check_csrf(csrf)
         key = _key(app_id)
+        from ..browser.launch import show_window
         from ..browser.submit import enter_code
         async with held():
-            res = await enter_code(ctx, _active(key), code)
+            _active(key)
+            if ctx.has_live_tab(key):
+                await show_window(ctx.open_tabs[key])
+            res = await enter_code(ctx, key, code)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
         p = ctx.ledger.get(key)
@@ -612,6 +694,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         key = _key(app_id)
         from datetime import datetime, timedelta, timezone
 
+        from ..browser.launch import show_window
         from ..browser.submit import enter_code, find_code
         if not ctx.has_live_tab(key):
             return _back(STUCK, "The tab with this form is gone.", app_id)
@@ -623,6 +706,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             if not got:
                 return _back(STUCK, "No code email found (mail off, or nothing arrived yet). Type the code instead.",
                              app_id)
+            await show_window(ctx.open_tabs[key])
             res = await enter_code(ctx, key, got)
         if res["state"] == SUBMITTED:
             sess.submitted += 1
@@ -967,10 +1051,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         sess.auto_off_reason = reason
 
     def _worked() -> None:
-        """You are working through the queue: with Keep going on, emptying it starts the next batch
-        (also in a session opened with the app icon, where you have not clicked Fill next yet)."""
-        if sess.keep_going and not sess.auto_blocked:
-            sess.auto_armed = True
+        sess.worked()
 
     def _begin() -> None:
         sess.filling = True
@@ -1419,29 +1500,30 @@ def run_and_review(ctx, limit: int | None = None, port: int = 8765, open_browser
             asyncio.run_coroutine_threadsafe(fill_many(ctx_, keys, stats, session=bs), loop).result()
 
         try:
-            counts = await asyncio.to_thread(run_pipeline, ctx, limit, False, fill_in_this_session)
-            from ..cli import _summary
-            from ..pipeline import time_line
-            print(_summary(counts))
-            sess.batch_note = batch_note(counts, limit)
-            if counts.get("stopped") or not batch_moved(counts):
-                sess.auto_armed, sess.auto_blocked = False, True   # nothing came of it: no automatic next batch
-            if counts.get("timing"):
-                print(time_line(counts["timing"]))
-        except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
-            log.exception("the run failed")
-            print(f"The run stopped early ({type(e).__name__}: {e}); opening the review queue anyway.")
-            sess.auto_armed, sess.auto_blocked = False, True
-        from ..pipeline import cost_line
-        last = ctx.ledger.last_run()
-        if last:
-            print(cost_line(ctx.ledger.run_spend(last)))
-        sess.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the review part from here
-        kept = len(ctx.live_tabs())
-        print(f"{kept} filled form(s) are open in the tool's browser and will be submitted as they stand "
-              "when you approve them" + (" (test mode: nothing is submitted)." if ctx.never_submit else "."))
-        try:
-            await _serve(app, port, open_browser)
+            async with sess.watching():          # also while the rest is still being filled
+                try:
+                    counts = await asyncio.to_thread(run_pipeline, ctx, limit, False, fill_in_this_session)
+                    from ..cli import _summary
+                    from ..pipeline import time_line
+                    print(_summary(counts))
+                    sess.batch_note = batch_note(counts, limit)
+                    if counts.get("stopped") or not batch_moved(counts):
+                        sess.auto_armed, sess.auto_blocked = False, True   # nothing came of it: no automatic next batch
+                    if counts.get("timing"):
+                        print(time_line(counts["timing"]))
+                except Exception as e:  # noqa: BLE001 - what is already queued can still be reviewed
+                    log.exception("the run failed")
+                    print(f"The run stopped early ({type(e).__name__}: {e}); opening the review queue anyway.")
+                    sess.auto_armed, sess.auto_blocked = False, True
+                from ..pipeline import cost_line
+                last = ctx.ledger.last_run()
+                if last:
+                    print(cost_line(ctx.ledger.run_spend(last)))
+                sess.started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the review part from here
+                kept = len(ctx.live_tabs())
+                print(f"{kept} filled form(s) are open in the tool's browser and will be submitted as they stand "
+                      "when you approve them" + (" (test mode: nothing is submitted)." if ctx.never_submit else "."))
+                await _serve(app, port, open_browser)
         finally:
             await sess.close()
 
@@ -1460,7 +1542,8 @@ def serve(ctx, port: int = 8765, open_browser: bool = True) -> int:
 
     async def main():
         try:
-            await _serve(app, port, open_browser)
+            async with sess.watching():
+                await _serve(app, port, open_browser)
         finally:
             await sess.close()
 

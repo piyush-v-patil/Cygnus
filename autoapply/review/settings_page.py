@@ -82,6 +82,7 @@ def _options() -> dict[str, dict]:
                                 5: "Up to 5× as many"},
         "browser.simplify_consent": {"essentials": "Essentials only", "accept": "Accept"},
         "browser.keep_tabs_max": n([0, 5, 10, 15, 20, 30, 45, 60]),
+        "browser.wait_while_you_type_s": {0: "Off", **{v: f"{v} seconds" for v in (5, 10, 15, 30, 60)}},
         "llm.score_model": n(KNOWN_PRICES),
         "llm.write_model": n(KNOWN_PRICES),
         "llm.monthly_budget_usd": {v: f"${v}" for v in (5, 10, 20, 30, 50, 75, 100)},
@@ -130,6 +131,7 @@ HELP: dict[str, str] = {
     "browser.form_timeout_s": "Seconds one application may take before it goes to Stuck.",
     "browser.keep_tabs_max": "Filled forms kept open for review; past this, approving refills the form.",
     "browser.tab_max_age_min": "Minutes a kept form stays usable; older ones are refilled on approval.",
+    "browser.wait_while_you_type_s": "While you work in a filled form, a batch opens no new tab until you pause this long.",
     "browser.page_timeout_s": "Seconds a page may take to load.",
     "llm.score_model": "Model that scores fit.",
     "llm.write_model": "Model that writes answers and cover letters.",
@@ -200,7 +202,7 @@ def _small_range(info) -> tuple[int, int] | None:
 
 LABELS = {"ats_allowed": "Job sites", "per_company_cap": "Most ever per company",
           "per_company_per_run": "Per company, per run", "company_max": "Pause a company after",
-          "company_days": "Within", "look_further": "Look further when few pass", "keep_tabs_max": "Filled forms kept open", "parallel_tabs": "Forms open at once", "parallel_fill": "Fill all at once",
+          "company_days": "Within", "look_further": "Look further when few pass", "keep_tabs_max": "Filled forms kept open", "wait_while_you_type_s": "Wait while I fill a form", "parallel_tabs": "Forms open at once", "parallel_fill": "Fill all at once",
           "parallel_calls": "Scoring calls at once", "only_resume_employers": "Only resume employers",
           "anywhere_in_us": "Anywhere in the US", "low_fit": "Below the cutoff",
           "daily_goal": "Daily goal", "prefill_at": "Start the next batch", "notify_ready_at": "Tell me"}

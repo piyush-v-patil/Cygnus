@@ -28,11 +28,12 @@
 </div>
 {% if cards %}<details class="help-q"><summary>How the colors work · keys</summary>
   <p><span class="sw c-ready"></span><b>Green: Ready to send.</b> The form is filled. <b>Open form to check</b> shows the real application in the tool's browser;
-  <b>Approve &amp; submit</b> sends it as it stands.</p>
+  <b>Approve &amp; submit</b> brings it to the front, sends it as it stands and leaves its tab open.
+  If you click Submit in the form yourself, it is recorded here by itself.</p>
   <p><span class="sw c-needs_input"></span><b>Yellow: Needs your answer.</b> Questions only you may answer (work authorization, salary, start date...).
   Answer here, or all at once on the <a href="/questions">Questions</a> page; saved answers are reused on future forms.</p>
-  <p><span class="sw c-stuck"></span><b>Blue: Do it by hand.</b> A CAPTCHA, login, failed upload or a changed form. <b>Open form</b>, finish it there,
-  then <b>I submitted it</b>; or <b>Fill again</b> (it fills now, or right after the batch that is running). A taken-down job: <b>Job removed</b>.</p>
+  <p><span class="sw c-stuck"></span><b>Blue: Do it by hand.</b> A CAPTCHA, login, failed upload or a changed form. <b>Open form</b>, finish it there
+  (it is recorded once the site confirms; <b>I submitted it</b> if you sent it elsewhere); or <b>Fill again</b> (it fills now, or right after the batch that is running). A taken-down job: <b>Job removed</b>.</p>
   <p class="keys"><kbd>J</kbd>/<kbd>K</kbd> next / previous card · <kbd>A</kbd> approve · <kbd>O</kbd> open form · <kbd>R</kbd> reject ·
   <kbd>X</kbd> job removed · <kbd>F</kbd> focus mode · <kbd>?</kbd> all keys</p></details>{% endif %}
 {% for c in cards %}{% include "_card.html" %}{% else %}<div class="empty">{% if filling %}Nothing to review yet: the next batch is filling and shows up here when it is done.

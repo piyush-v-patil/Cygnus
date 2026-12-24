@@ -436,6 +436,27 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
   if (linked) focusCard(cards.indexOf(linked), false);
   else if (nextId) { var n = document.getElementById('app' + nextId); focusCard(n ? cards.indexOf(n) : 0, !!n); }
   else if (cards.length) focusCard(0, false);
+  // ---- submitted on the site itself: the tool records it, and its card leaves this page ----
+  var seen = {{events_seen}}, leaving = false;
+  document.addEventListener('submit', function(e){ if (!e.defaultPrevented) leaving = true; });
+  if (cards.length) setInterval(function(){
+    if (leaving) return;
+    fetch('/live?since=' + seen).then(function(r){ return r.json(); }).then(function(s){
+      if (leaving || !s.events.length) return;
+      seen = s.seen;
+      var gone = cards.filter(function(c){ return c.isConnected && s.waiting.indexOf(+c.dataset.id) < 0; });
+      if (!dirty && gone.length) {               // drawn afresh, with the counts, on the next card
+        leaving = true; remember(gone[gone.length - 1]);
+        var u = new URL(location.href); u.hash = ''; u.searchParams.set('msg', s.events.join(' | '));
+        location.href = u; return;
+      }
+      gone.forEach(function(c){ c.remove(); });  // something is typed here: only those cards go
+      cards = cards.filter(function(c){ return c.isConnected; }); cur = Math.min(cur, cards.length - 1);
+      var f = document.createElement('div'); f.className = 'flash'; f.setAttribute('role', 'status');
+      f.textContent = s.events.join(' | '); document.querySelector('main').prepend(f);
+    }).catch(function(){});                      // the session ended: the page stays as it was
+  }, 2000);
+
   function act(suffix){
     var c = cards[cur]; if (!c) return;
     var f = Array.prototype.find.call(c.querySelectorAll('.card-actions form'), function(f){

@@ -25,6 +25,7 @@ class Context:
         self.test_mode = test_mode
         self.open_tabs: dict = {}            # posting_key -> filled page, in review sessions
         self.tab_opened: dict = {}           # posting_key -> time.monotonic() when it was filled
+        self.user_activity = None            # browser/activity.py: is the user working in one of them?
         self.keep_tabs = False
         self.simplify_probe_pending = False
         self.browser_overrides: dict | None = None

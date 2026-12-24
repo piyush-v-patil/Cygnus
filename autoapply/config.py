@@ -148,6 +148,9 @@ class BrowserCfg(_Strict):
     # than the age limit, approval refills the form from its saved plan as usual)
     keep_tabs_max: int = Field(15, ge=0, le=60)
     tab_max_age_min: float = 240
+    # `run --review`: no form opens or comes to the front until you have left the finished
+    # forms alone for this long (typing, clicking, scrolling); 0 = never wait
+    wait_while_you_type_s: float = Field(15, ge=0, le=600)
     page_timeout_s: float = 45
 
     @model_validator(mode="before")

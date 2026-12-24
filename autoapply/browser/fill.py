@@ -24,6 +24,7 @@ from ..llm.answer import answer_fields
 from ..llm.cover_letter import render_pdf, write_cover_letter
 from ..normalize import normalize_question, slug
 from ..questions import standing_value
+from .activity import UserActivity
 from .fields import Field, FillError, combobox_options, safe_screenshot, enumerate_fields, fill_field
 from .simplify import SimplifyError, already_applied, autofill
 
@@ -268,6 +269,43 @@ def parallel(ctx) -> bool:
 _turn_track: contextvars.ContextVar[dict | None] = contextvars.ContextVar("turn_track", default=None)
 
 
+# set while fill_many fills in the background: what it asks before taking the front. Unset for
+# what the user started (Open form, Approve): that should come up at once
+_user: contextvars.ContextVar[UserActivity | None] = contextvars.ContextVar("user_activity", default=None)
+
+
+@contextlib.contextmanager
+def _booked_as_waiting():
+    t = _turn_track.get()
+    if t is not None:
+        t["waiting_since"] = time.monotonic()
+    try:
+        yield
+    finally:
+        if t is not None and "waiting_since" in t:
+            t["waited"] = t.get("waited", 0.0) + time.monotonic() - t.pop("waiting_since")
+
+
+async def watch_user(ctx) -> UserActivity:
+    """The session's one UserActivity (batches follow each other in it), listening in every
+    form that is open for review now, whichever batch or click opened it."""
+    if ctx.user_activity is None:
+        ctx.user_activity = UserActivity(0)
+    ctx.user_activity.idle_s = ctx.profile.browser.wait_while_you_type_s
+    for page in list(ctx.live_tabs().values()):
+        await ctx.user_activity.watch(page)
+    return ctx.user_activity
+
+
+async def let_user_finish() -> None:
+    """Before a background fill opens a tab or brings one to the front: wait while the user
+    is working in one of the forms kept open. Does not count against the form's time limit."""
+    user = _user.get()
+    if user is not None and user.busy():
+        with _booked_as_waiting():
+            await user.wait_until_idle()
+
+
 @contextlib.asynccontextmanager
 async def my_turn(note: str, ctx=None):
     """Hold Simplify's turn; the wait for it is booked as waiting, not as filling.
@@ -278,15 +316,10 @@ async def my_turn(note: str, ctx=None):
     turn = simplify_turn()
     if turn.locked():
         log.info(note)
-    t = _turn_track.get()
-    if t is not None:
-        t["waiting_since"] = time.monotonic()
-    try:
+    with _booked_as_waiting():
         await turn.acquire()
-    finally:
-        if t is not None and "waiting_since" in t:
-            t["waited"] = t.get("waited", 0.0) + time.monotonic() - t.pop("waiting_since")
     try:
+        await let_user_finish()
         yield
     finally:
         turn.release()
@@ -397,6 +430,7 @@ async def fill_one(ctx, bs, posting_key: str, check_consistency: bool = False,
     desc = det.get("description_text") or ""
     posting = dict(row.data)
     track = track if track is not None else {}
+    await let_user_finish()
     page = await bs.new_page()
     track["page"] = page
     try:
@@ -629,6 +663,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
     from .launch import BrowserSession
     from ..pipeline import fail
     led = ctx.ledger
+    user = await watch_user(ctx)
     # newest first, as selected; Workday last: each one holds the browser's front for its
     # whole walk, so single-page forms go first instead of waiting behind it
     pending = [k for k in keys if not k.startswith("workday:")] + [k for k in keys if k.startswith("workday:")]
@@ -735,6 +770,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             if page is not None and not page.is_closed():
                 if lane in (READY, NEEDS_INPUT, STUCK) and ctx.can_keep_tab():
                     ctx.remember_tab(key, page)
+                    await user.watch(page)               # yours from here on
                 else:
                     await page.close()
 
@@ -774,11 +810,15 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
         n = max(1, ctx.profile.browser.parallel_tabs)
         await asyncio.gather(*(worker(bs) for _ in range(n)))
 
-    if session is not None:
-        await go(session)
-    else:
-        async with BrowserSession(ctx) as bs:
-            await go(bs)
+    token = _user.set(user)
+    try:
+        if session is not None:
+            await go(session)
+        else:
+            async with BrowserSession(ctx) as bs:
+                await go(bs)
+    finally:
+        _user.reset(token)
     if stats.get("corrected"):
         msg = (f"On {stats['corrected']} form(s) Simplify's work authorization / sponsorship answer disagreed "
                "with your visa answers; the tool used yours (marked on the card). Fix your Simplify profile "

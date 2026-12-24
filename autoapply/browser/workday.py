@@ -640,9 +640,10 @@ async def simplify_page(ctx, page, hints: dict) -> None:
     page by itself about 1.5 s after it renders (continuous mode, on by default), so wait
     for that fill before clicking Autofill; a click during a fill is ignored anyway."""
     from . import simplify
-    from .fill import parallel, stop_if_applied
+    from .fill import let_user_finish, parallel, stop_if_applied
     async with in_front(page, ctx):
         if not parallel(ctx):
+            await let_user_finish()              # you may have gone to another form mid-walk
             try:
                 await page.bring_to_front()
             except Exception:  # noqa: BLE001
