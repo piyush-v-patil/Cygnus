@@ -7,10 +7,59 @@ profile in browser-profile/ keeps the Simplify login between runs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sys
+import weakref
 
 log = logging.getLogger(__name__)
+
+
+# ------------------------------------------------- background tabs at full speed --
+# Chromium draws a tab that is not in front about once a second (unless the front tab happens to
+# be moving), and hands a mouse move to the page only with its next drawn frame. A click, which
+# waits for a few frames, then takes 2 s instead of 0.04 s. MEASURED 2026-12-25 in a visible
+# Chromium with three tabs. Almost every form is filled in a background tab. While something
+# records a tab, Chromium draws it at full speed: a 32-pixel screencast is enough, and since its
+# frames are never acknowledged, only the first few pictures are ever made.
+_drawing: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()     # page -> its CDP session
+
+
+async def keep_drawing(page) -> None:
+    """Draw this tab at full speed also while it is in the background, until let_rest."""
+    if page in _drawing or page.is_closed():
+        return
+    try:
+        cdp = await page.context.new_cdp_session(page)
+        _drawing[page] = cdp
+        await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 1, "maxWidth": 32, "maxHeight": 32})
+    except Exception as e:  # noqa: BLE001 - without it the form fills all the same, slower
+        _drawing.pop(page, None)
+        log.debug("cannot keep a background tab drawing: %s", e)
+
+
+async def let_rest(page) -> None:
+    """Back to Chromium's own pace: a finished tab kept open should cost nothing."""
+    cdp = _drawing.pop(page, None)
+    if cdp is None or page.is_closed():
+        return
+    try:
+        await cdp.send("Page.stopScreencast")
+        await cdp.detach()
+    except Exception as e:  # noqa: BLE001
+        log.debug("could not let a tab rest: %s", e)
+
+
+@contextlib.asynccontextmanager
+async def drawing(page):
+    """Full speed for work in a tab that is resting."""
+    was = page in _drawing
+    await keep_drawing(page)
+    try:
+        yield
+    finally:
+        if not was:
+            await let_rest(page)
 
 
 async def settle_extension(context, consent: str) -> None:
@@ -99,8 +148,10 @@ class BrowserSession:
         return any(w.url.startswith("chrome-extension://") for w in self.context.service_workers)
 
     async def new_page(self):
-        """A new tab in the tool's browser window."""
-        return await self.context.new_page()
+        """A new tab in the tool's browser window, at full speed also when it is not in front."""
+        page = await self.context.new_page()
+        await keep_drawing(page)
+        return page
 
     async def __aexit__(self, *exc):
         try:

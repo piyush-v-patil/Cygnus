@@ -8,8 +8,9 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -319,8 +320,8 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
     lower cutoff takes effect at once; they are scored again only when the resume
     used for them changed. `limit` counts postings that need a Claude call.
 
-    Claude calls run `llm.parallel_calls` at a time; saving and deciding stay in order
-    on this thread, batch by batch, so the outcome is the same as one call at a time.
+    Claude calls run `llm.parallel_calls` at a time, a new one as soon as one is back; saving
+    and deciding stay in order on this thread, so the outcome is the same as one call at a time.
     """
     led, profile = ctx.ledger, ctx.profile
     rows = (led.postings_in([ENRICHED]) + [r for r in led.postings_in([ERROR]) if _retry_stage(r) == "score"]
@@ -330,66 +331,75 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
     passed: list[str] = []
     calls = 0
     width = profile.llm.parallel_calls
-    batch: list[tuple] = []           # (row, resume, hash, stored score or None = needs a call)
+    waiting: deque[tuple] = deque()   # (row, resume hash, stored score or None, its call), in order
+    stop = threading.Event()          # the budget or Claude itself: no further call starts
 
-    def flush(pool) -> bool:
-        """Score the batch's calls at once, then save and decide in order. False = stop."""
-        futures = {}
-        for row, resume, rhash, s in batch:
-            if s is None:
-                det = led.details(row.posting_key) or {}
-                desc = det.get("description_text") or ""
-                hints = [h.evidence for h in blockers.scan(
-                    desc, profile.visa.skip_us_person_roles, needs_sponsorship(ctx)) if not h.confident]
-                futures[row.posting_key] = pool.submit(score_posting, ctx.llm, profile, ctx.resumes.text(resume),
-                                                       dict(row.data), desc, calibration, hints)
-        go_on = True
-        for row, resume, rhash, s in batch:
-            key = row.posting_key
-            if s is None:
-                try:
-                    s = futures[key].result()
-                except BudgetExceeded as e:
-                    if go_on:
-                        stats["stopped"] = str(e)
+    def ask(*args):
+        """In a worker thread. None = not asked: scoring stopped before its turn."""
+        if stop.is_set():
+            return None
+        try:
+            return score_posting(ctx.llm, profile, *args)
+        except (BudgetExceeded, LLMUnavailable):
+            stop.set()
+            raise
+
+    def finish_first() -> None:
+        """Save and decide the first one waiting, once its answer is there."""
+        row, rhash, s, call = waiting.popleft()
+        key = row.posting_key
+        if call is not None:
+            try:
+                s = call.result()
+            except (BudgetExceeded, LLMUnavailable) as e:
+                if "stopped" not in stats:
+                    stats["stopped"] = str(e)
+                    if isinstance(e, BudgetExceeded):
                         log.warning("budget reached - no more Claude calls this run")
-                    go_on = False
-                    continue
-                except LLMUnavailable as e:
-                    if go_on:
-                        stats["stopped"] = str(e)
+                    else:
                         log.warning("Claude is unavailable - scoring stops for this run: %s", e)
-                    go_on = False
-                    continue
-                except LLMError as e:
-                    fail(ctx, key, "score", e, stats)
-                    continue
-                led.save_score(key, s, profile.llm.score_model, SCORE_VERSION, rhash)
-                stats["scored"] += 1
-            decide(ctx, key, row, s, stats)
-            if led.get(key).state == SCORED:
-                passed.append(key)
-        batch.clear()
-        return go_on
+                return
+            except LLMError as e:
+                fail(ctx, key, "score", e, stats)
+                return
+            if s is None:
+                return
+            led.save_score(key, s, profile.llm.score_model, SCORE_VERSION, rhash)
+            stats["scored"] += 1
+        decide(ctx, key, row, s, stats)
+        if led.get(key).state == SCORED:
+            passed.append(key)
 
     with ThreadPoolExecutor(width) as pool:
-        for row in rows:
-            key = row.posting_key
-            if not_targeted(ctx, row):
-                stats["not_targeted"] += 1
-                continue
-            resume = ctx.resumes.file_for(row.get("role"))
-            rhash = ctx.resumes.hash(resume)
-            s = None if rescore else led.score(key, SCORE_VERSION, rhash)
-            if s is None:
-                if limit is not None and calls >= limit:
+        try:
+            for row in rows:
+                key = row.posting_key
+                if not_targeted(ctx, row):
+                    stats["not_targeted"] += 1
                     continue
-                calls += 1
-            batch.append((row, resume, rhash, s))
-            if sum(1 for b in batch if b[3] is None) >= width and not flush(pool):
-                return passed
-        if batch:
-            flush(pool)
+                resume = ctx.resumes.file_for(row.get("role"))
+                rhash = ctx.resumes.hash(resume)
+                s = None if rescore else led.score(key, SCORE_VERSION, rhash)
+                call = None
+                if s is None:
+                    if limit is not None and calls >= limit:
+                        continue
+                    calls += 1
+                    desc = (led.details(key) or {}).get("description_text") or ""
+                    hints = [h.evidence for h in blockers.scan(
+                        desc, profile.visa.skip_us_person_roles, needs_sponsorship(ctx)) if not h.confident]
+                    call = pool.submit(ask, ctx.resumes.text(resume), dict(row.data), desc, calibration, hints)
+                waiting.append((row, rhash, s, call))
+                # a slow answer at the head holds up the deciding, not the calls behind it
+                while waiting and (waiting[0][3] is None or waiting[0][3].done() or len(waiting) >= width * 4):
+                    finish_first()
+                if stop.is_set():
+                    break
+            while waiting:
+                finish_first()
+        except BaseException:
+            stop.set()                # what is queued is not asked any more
+            raise
     return passed
 
 
