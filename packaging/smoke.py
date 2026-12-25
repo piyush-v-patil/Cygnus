@@ -65,8 +65,11 @@ def check_programs() -> None:
           "@{ links = @($desk, $menu | ForEach-Object { $_.TargetPath + '|' + $_.Arguments + '|' + $_.IconLocation }); "
           "programs = @($files | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "
           "$_.Name + '|' + $s.Status + '|' + $s.SignerCertificate.Subject }) } | ConvertTo-Json")
+    # the workflow runs in PowerShell 7, whose module folders Windows' own PowerShell cannot use
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=180,
-                       env={**os.environ, "CYG_APP": str(APP)})
+                       env={**env, "CYG_APP": str(APP)})
+    assert not r.stderr.strip(), r.stderr
     got = json.loads(r.stdout)
     want = f'{START[0]}|"{START[1]}"|{APP / "cygnus.ico"},0'.lower()
     assert [x.lower() for x in got["links"]] == [want, want], got["links"]
