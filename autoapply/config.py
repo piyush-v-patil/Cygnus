@@ -15,6 +15,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .ats.detect import CORE
+from .ats.sites import NEW_SITES
 from .normalize import normalize_question
 
 log = logging.getLogger(__name__)
@@ -100,7 +102,8 @@ class FiltersCfg(_Strict):
     location: Literal["us_or_remote", "metros", "remote_only"] = "us_or_remote"
     metros: list[str] = []
     # workday also needs WORKDAY_EMAIL / WORKDAY_PASSWORD (autoapply setup) and an account per company
-    ats_allowed: list[Literal["greenhouse", "ashby", "lever", "workday"]] = ["greenhouse", "ashby", "lever"]
+    # and the sites of ats/sites.py (oracle, smartrecruiters, icims, ...)
+    ats_allowed: list[Literal[CORE + NEW_SITES]] = ["greenhouse", "ashby", "lever"]
     per_company_cap: int | None = None
 
 

@@ -16,7 +16,7 @@ import logging
 from ..ats import form_hints, parse_key
 from ..normalize import normalize_question
 from .fields import Field, FillError, enumerate_fields, fill_field
-from .fill import AlreadyApplied, Stuck, form_url, open_form, run_simplify, stop_if_applied
+from .fill import AlreadyApplied, Stuck, form_url, open_form, run_simplify, stop_if_applied, walker
 
 log = logging.getLogger(__name__)
 
@@ -98,10 +98,9 @@ async def replay(ctx, bs, app: dict, quick: bool = False) -> object:
     """Open a fresh tab with the plan applied. Raises Stuck with a clear reason.
     quick: type the whole plan in without running Simplify; the usual refill if it does not match."""
     key = app["posting_key"]
-    if parse_key(key).ats == "workday":
-        from .workday import replay as workday_replay
-        return await workday_replay(ctx, bs, app)
     hints = form_hints(parse_key(key).ats)
+    if walker(hints) is not None:
+        return await walker(hints).replay(ctx, bs, app)
     plan = app.get("fill_plan") or []
     resume_path = ctx.resumes.path(app["resume_file"]) if app.get("resume_file") else None
     if quick and any(e["source"] == "simplify" for e in plan):

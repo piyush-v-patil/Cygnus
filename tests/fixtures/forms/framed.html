@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Careers at Acme</title>
+<!-- A stand-in for iCIMS: the application is in an iframe, wants a sign-in, and every page
+     ends in the same Submit button; only the last one sends it. -->
+<nav><a href="#">Home</a><a href="#">Search openings</a></nav><h1>Careers at Acme</h1>
+<iframe id="icims_content_iframe" width="900" height="900"></iframe>
+<script>
+const login=new URLSearchParams(location.search).has('login');
+document.querySelector('iframe').srcdoc=`<title>x</title><body><div id=v></div><script>
+const pages=[()=>'<h1>Backend Engineer</h1><p>'+'Build Python services at Acme. '.repeat(20)+'</p><a class="iCIMS_ApplyOnlineButton btn" href="#">Apply for this job online</a>',
+ ${login ? `()=>'<h1>Sign in</h1><label>Email<input name=email></label><label>Password<input type=password></label><input type=button value="Log in" class=go>',` : ''}
+ ()=>'<h1>Candidate Profile</h1><form><label for=fn>First Name *</label><input id=fn required><br><label for=ln>Last Name *</label><input id=ln required><br><label for=st>State *</label><select id=st required><option value="">Make a Selection</option><option>California</option><option>Texas</option></select><br><label for=rs>Resume *</label><input id=rs type=file><br><input type=button class="iCIMS_PrimaryButton go" value="Submit"></form>',
+ ()=>'<h1>Job Specific Questions</h1><form><fieldset><legend>Do you have a driving licence? *</legend><label><input type=radio name=q1 value=1>Yes</label><label><input type=radio name=q1 value=0>No</label></fieldset><input type=button class="iCIMS_PrimaryButton go" value="Submit"></form>',
+ ()=>'<div class="iCIMS_SuccessMessage">Thank you, we have your application</div>'];
+let i=0;const draw=()=>{v.innerHTML=pages[i]();const g=v.querySelector('.go, a');if(g)g.onclick=()=>{parent.steps=(parent.steps||0)+1;setTimeout(()=>{i++;draw()},300);return false}};draw();
+<\/script>`;
+</script>

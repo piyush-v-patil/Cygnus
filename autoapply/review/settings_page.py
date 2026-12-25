@@ -58,6 +58,7 @@ SHOWN_WHEN = {"filters.metros": ("filters.location", "metros")}
 def _options() -> dict[str, dict]:
     """Values to pick from, by setting, each with how it is shown. Lists become checkboxes,
     single values a dropdown; a value already in your profile is always kept as an option."""
+    from ..ats.sites import NEW_SITES, SITES
     from ..llm.client import KNOWN_PRICES
     from ..llm.score import ROLES
     from ..setup_wizard import TIERS
@@ -71,7 +72,7 @@ def _options() -> dict[str, dict]:
         "filters.location": {"us_or_remote": "Anywhere in the US, or remote", "metros": "Only some metro areas",
                              "remote_only": "Remote only"},
         "filters.ats_allowed": {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever",
-                                "workday": "Workday"},
+                                "workday": "Workday", **{n: SITES[n].label for n in NEW_SITES}},
         "filters.per_company_cap": {None: "No cap", **n([1, 2, 3, 5, 10])},
         "fit.cutoff": n(range(40, 95, 5)),
         "fit.low_fit": {"hold": "Hold (fill later if the cutoff drops)", "skip": "Skip for good"},
@@ -105,7 +106,9 @@ HELP: dict[str, str] = {
     "fit.low_fit": "What happens to postings below the cutoff.",
     "notifications.needs_input_ping": "When an application needs your answers.",
     "filters.metros": "The metro areas, one per line (e.g. Seattle, Austin).",
-    "filters.ats_allowed": "Job sites to apply on. Workday also needs a Workday login.",
+    "filters.ats_allowed": ("Job sites to apply on. Workday also needs a Workday login. iCIMS, SuccessFactors, Taleo, "
+                            "Avature, UKG, ADP and Dayforce often want an account: you sign in in the open tab, "
+                            "then click Keep filling."),
     "filters.per_company_cap": "Most applications ever to one company.",
     "fit.cutoff": "Postings scoring below this are not filled (default 65).",
     "limits.per_company_per_run": "Postings filled per company in one run.",

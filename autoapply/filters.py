@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from .ats.detect import AtsRef
+from .ats.sites import allowed
 from .config import Profile
 from .h1b import H1BIndex
 from .sources.base import Posting
@@ -131,14 +132,14 @@ def prefilter(p: Posting, ref: AtsRef, profile: Profile, h1b: H1BIndex | None) -
         return ("filtered_out", f"monitor_{p.monitor_status}")
     if p.closed_at:
         return ("filtered_out", "monitor_closed")
-    if ref.ats not in f.ats_allowed:
-        return ("filtered_out", "ats_not_allowed")
     if p.tier and p.tier not in f.tiers:
         return ("filtered_out", "tier")
     if p.role and p.role not in f.roles:
         return ("filtered_out", "role")
     if not location_ok(p.location, f.location, f.metros):
         return ("filtered_out", "location")
+    if not allowed(ref.ats, f.ats_allowed):          # after the filters above: what is counted here is wanted
+        return ("filtered_out", "ats_not_allowed")
     if us_person_company(p.company, profile):
         return ("skipped", "us_person_company")
     if h1b is not None and not h1b.qualifies(p.company, profile.visa.sponsor_filter):

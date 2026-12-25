@@ -21,7 +21,7 @@ from .context import Context
 from .filters import location_ok, prefilter, us_person_company
 from .h1b import H1BIndex
 from .ledger import (CLOSED, DISCOVERED, ENRICHED, ERROR, FILLING, HELD, MAX_ERROR_RETRIES, NEEDS_INPUT, READY,
-                     RECHECKABLE, SCORED, SKIPPED, STUCK, IllegalTransition)
+                     RECHECKABLE, SCORED, SKIPPED, STUCK, IllegalTransition, UNSUPPORTED)
 from .llm import BudgetExceeded, LLMError, LLMUnavailable
 from .llm.score import PROMPT_VERSION as SCORE_VERSION
 from .llm.score import score_posting
@@ -62,7 +62,7 @@ class RunStats(Counter):
         t = {k: round(v, 1) for k, v in self.timing.items()}
         forms = self.form_times
         avg = lambda xs: round(sum(xs) / len(xs), 1) if xs else None        # noqa: E731
-        wd = [s for b, s, _ in forms if b == "workday"]
+        wd = [s for b, s, _ in forms if b == "workday"]       # page by page: Workday and the like
         other = [s for b, s, _ in forms if b != "workday"]
         t.update(forms=len(forms), form_avg=avg([s for _, s, _ in forms]), workday_avg=avg(wd), other_avg=avg(other))
         if forms:
@@ -92,6 +92,24 @@ def tracker_says_stop(p) -> str | None:
     return f"monitor_{st}"
 
 
+def known_twins(led, postings, refs) -> dict:
+    """One job can come by two links (the company's own page and the job site behind it):
+    {what tells the job: the posting key it goes by}. A key already in the ledger wins, then
+    the job site's own link, so a job is never applied to twice."""
+    out: dict = {}
+    for key, company in led.db.execute("SELECT posting_key, company FROM postings WHERE state != ? "
+                                       "ORDER BY created_at", (UNSUPPORTED,)):
+        t = ats.twin_id(ats.parse_key(key), company or "")
+        if t:
+            out.setdefault(t, key)
+    pairs = [(p, r) for p, r in zip(postings, refs) if r.supported]
+    for p, r in sorted(pairs, key=lambda pr: pr[1].ats == "ghpage" or pr[1].board_token == ats.GH_NO_BOARD):
+        t = ats.twin_id(r, p.company)
+        if t:
+            out.setdefault(t, ats.posting_key(r, p.apply_url))
+    return out
+
+
 def sync(ctx: Context, stats: RunStats) -> None:
     """Read every source, record postings, run the free rules (§6.4)."""
     led, profile = ctx.ledger, ctx.profile
@@ -109,10 +127,12 @@ def sync(ctx: Context, stats: RunStats) -> None:
             continue
         tokens = src.gh_tokens()
         h1b = H1BIndex(h1b_data) if h1b_data is not None else None
+        refs = [ats.detect(p.apply_url, p.company, tokens) for p in postings]
+        twins = known_twins(led, postings, refs)
         with led.tx():
-            for p in postings:
-                ref = ats.detect(p.apply_url, p.company, tokens)
-                key = ats.posting_key(ref, p.apply_url)
+            for p, ref in zip(postings, refs):
+                key = twins.get(ats.twin_id(ref, p.company)) or ats.posting_key(ref, p.apply_url)
+                ref = ats.parse_key(key) if ref.supported else ref
                 fields = p.as_fields()
                 fields.update(ats=ref.ats, board_token=ref.board_token, ats_job_id=ref.job_id)
                 if led.upsert_discovered(key, fields):
@@ -226,6 +246,9 @@ def _enrich_one(ctx: Context, row, cached, fetched, stats: RunStats, done: list[
             fill = {k: getattr(det, k) for k in ("company", "title", "location")
                     if getattr(det, k) and not row.get(k)}
             led.update_fields(key, **fill)
+    except ats.TryLater as e:
+        log.info("%s: left for a later run (%s)", key, e)          # keeps its state, no failure counted
+        return
     except (ats.FetchError, ValueError, KeyError, TypeError) as e:
         # ValueError: a 200 that is not the JSON promised (a captive portal, an error page)
         fail(ctx, key, "enrich", e if isinstance(e, ats.FetchError) else f"{type(e).__name__}: {e}", stats)
@@ -265,7 +288,7 @@ def not_targeted(ctx: Context, row) -> str | None:
         return "tier"
     if row.get("role") and row["role"] not in f.roles:
         return "role"
-    if row.get("ats") and row["ats"] not in f.ats_allowed:
+    if row.get("ats") and not ats.allowed(row["ats"], f.ats_allowed):
         return "ats_not_allowed"
     if us_person_company(row.get("company"), ctx.profile):
         return "us_person_company"
@@ -280,7 +303,7 @@ def not_targeted(ctx: Context, row) -> str | None:
 AUTO_RETRY = {"timed_out", "page_load_failed", "form_not_found", "replay_mismatch", "resume_upload_failed",
               "cover_letter_upload_failed", "simplify_not_ready", "simplify_did_not_fill", "simplify_click_failed",
               "simplify_missing", "consistency_check", "workday_stuck_on_page", "workday_page_error",
-              "workday_too_many_pages"}
+              "workday_too_many_pages", "site_stuck_on_page", "site_page_error", "site_too_many_pages"}
 MAX_AUTO_RETRIES = 2
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ..normalize import html_to_text
 from .base import AtsClient, FetchError, JobDetails
-from .detect import AtsRef
+from .detect import GH_NO_BOARD, AtsRef
 
 
 class GreenhouseClient(AtsClient):
@@ -23,6 +23,9 @@ class GreenhouseClient(AtsClient):
     }
 
     def fetch(self, ref: AtsRef) -> JobDetails:
+        if ref.board_token == GH_NO_BOARD:
+            from .pages import PageClient
+            return PageClient(self.http, self.timeout).fetch(ref)
         url = f"https://boards-api.greenhouse.io/v1/boards/{ref.board_token}/jobs/{ref.job_id}"
         r = self._get(url, params={"questions": "true"})
         if r.status_code == 404:

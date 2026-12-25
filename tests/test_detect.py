@@ -23,13 +23,14 @@ def test_gh_jid_resolved_from_companies_yaml():
     url = "https://careers.airbnb.com/positions/7826337?gh_jid=7826337"
     assert detect(url, "Airbnb", {"airbnb": "airbnb"}) == AtsRef("greenhouse", "airbnb", "7826337")
     unresolved = detect(url, "Airbnb", {})
-    assert unresolved.ats == "unsupported" and not unresolved.supported
+    assert unresolved.ats == "ghpage" and unresolved.supported          # filled on the company's own page
 
 
 @pytest.mark.parametrize("url,ats", [
     ("https://www.linkedin.com/jobs/view/4473951967", "linkedin"),
     ("https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite", "unsupported"),   # a board, not a job
-    ("https://careers-amd.icims.com/jobs/1/job", "unsupported"),
+    ("https://careers-amd.icims.com/jobs/search?ss=1", "unsupported"),
+    ("https://careers.example.com/jobs/1", "unsupported"),
 ])
 def test_detect_unsupported(url, ats):
     assert detect(url).ats == ats

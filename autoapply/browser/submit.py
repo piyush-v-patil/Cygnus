@@ -13,6 +13,7 @@ from ..ats import form_hints, parse_key
 from ..ledger import (CLOSED, NEEDS_INPUT, READY, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT)
 from ..records import submission_dir, write_record
 from ..writeback import applied_change
+from . import anysite
 from .fields import enumerate_fields, safe_screenshot
 from .fill import AlreadyApplied, Stuck, detect_blockers
 from .replay import apply_plan, replay
@@ -46,7 +47,7 @@ OTP_JS = """() => {
   const words = (e) => [e.getAttribute('aria-label'), e.placeholder, e.name, e.id,
                         e.labels && e.labels[0] && e.labels[0].innerText].join(' ');
   const text = document.body ? document.body.innerText : '';
-  const ask = /(verification|security|confirmation|one[- ]time|access)\\s+code|enter (the|your) code|code (we|was|has been) (sent|emailed)/i;
+  const ask = /(verification|security|confirmation|one[- ]time|access)\\s+(pass)?code|enter (the|your) code|code (we|was|has been) (sent|emailed)|(sent|emailed)\\b[^.]{0,60}\\bcode|confirm your identity/i;
   if (!ask.test(text)) return [];
   const inputs = [...document.querySelectorAll('input')].filter(shown)
     .filter((e) => !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button', 'email', 'password'].includes(e.type))
@@ -83,6 +84,11 @@ def _waited_too_long(app: dict) -> bool:
 async def click_submit(ctx, page, hints: dict) -> None:
     if ctx.never_submit:
         raise SubmitBlocked("never_submit is on - Submit must not be clicked")
+    if hints.get("walk"):
+        b = await anysite.submit_button(page, hints)
+        if b is None or b.off:
+            raise Stuck("submit_not_found", "no Submit button to click on the form")
+        return await anysite.click(page, b)
     sel = hints.get("submit") or GENERIC_SUBMIT
     btn = page.locator(sel)
     if not await btn.count():
@@ -239,6 +245,8 @@ async def get_ready_page(ctx, bs, app: dict):
     page, age = ctx.take_tab(key)
     if hints.get("workday"):
         return await _workday_ready_page(ctx, bs, app, page, age)
+    if hints.get("walk"):
+        return await anysite.ready_page(ctx, bs, app, page)
     if page is not None:
         max_age = ctx.profile.browser.tab_max_age_min * 60
         try:
@@ -327,6 +335,8 @@ async def shows_confirmation(page, ats_name: str, hints: dict, strict: bool = Fa
         if hints.get("workday"):
             from .workday import state
             return await state(page) == "submitted"
+        if hints.get("walk"):
+            return await anysite.shows_sent(page, hints)
         css = SUCCESS_CSS.get(ats_name)
         if css:
             shown = page.locator(css)
@@ -433,7 +443,8 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
         # never submit pages the user has not had a chance to see
         ctx.remember_tab(posting_key, e.page)
         await _show(e.page, raise_window)
-        return {"state": READY, "detail": "Workday's Review page is open in the tool's browser with your "
+        what = f"The {hints['label']} application" if hints.get("walk") else "Workday's Review page"
+        return {"state": READY, "detail": f"{what} is open in the tool's browser with your "
                                           "answers. Check it, then click Approve & submit again"}
     except AlreadyApplied as e:
         await _show(getattr(e, "page", None), raise_window)
@@ -451,19 +462,19 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
     except NeedsInputError as e:
         led.upsert_application(posting_key, missing=e.missing, fill_plan=e.plan, lane=NEEDS_INPUT)
         if led.get(posting_key).state != NEEDS_INPUT:
-            led.set_state(posting_key, NEEDS_INPUT, None, "Workday asked more questions")
+            led.set_state(posting_key, NEEDS_INPUT, None, "the site asked more questions")
         if getattr(e, "page", None) is not None:
             ctx.remember_tab(posting_key, e.page)
             await _show(e.page, raise_window)
-        return {"state": NEEDS_INPUT, "detail": f"Workday asked {len(e.missing)} more question(s)"}
+        return {"state": NEEDS_INPUT, "detail": f"{hints.get('label', 'Workday')} asked {len(e.missing)} more question(s)"}
 
     await _show(page, raise_window)                  # you watch it being sent
     await let_rest(page)                             # in front now: full speed by itself
     posting = dict(row.data)
     sub = submission_dir(ctx.paths.submissions, posting)
     await safe_screenshot(page, sub / "form.png")
-    if hints.get("workday"):
-        # Review shows answers as text, not fields: the record is what each page was given
+    if hints.get("workday") or hints.get("walk"):
+        # the last page does not show the others' answers: the record is what each page was given
         app = led.application(posting_key) or app
         sent = [{"label": e.get("label"), "value": e.get("value"), "kind": e.get("kind"),
                  "required": e.get("required", False), "source": e.get("source")} for e in app.get("fill_plan") or []]
@@ -476,17 +487,18 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
 
     if ctx.never_submit:
         write_record(sub, posting, sent, resume, generated, det.get("description_text", ""),
-                     led.score(posting_key), {"mode": "test (never_submit) - NOT submitted"})
+                     (led.score(posting_key) or {}), {"mode": "test (never_submit) - NOT submitted"})
         led.upsert_application(posting_key, submission_dir=str(sub))
         led.set_state(posting_key, WOULD_SUBMIT, "never_submit")
         _keep_or_close(ctx, posting_key, page)
         return {"state": WOULD_SUBMIT, "detail": f"test mode: saved to {sub}"}
 
     write_record(sub, posting, sent, resume, generated, det.get("description_text", ""),
-                 led.score(posting_key), {"mode": "Submit clicked - waiting for the board's confirmation"})
+                 (led.score(posting_key) or {}), {"mode": "Submit clicked - waiting for the board's confirmation"})
     led.upsert_application(posting_key, submission_dir=str(sub))
     before = await _headings(page)
-    before_problem = None if hints.get("workday") else await _form_problems_after_submit(page, hints)
+    look = await anysite.look(page, hints, applied=True) if hints.get("walk") else None
+    before_problem = None if hints.get("workday") or look else await _form_problems_after_submit(page, hints)
     try:
         # recorded before the click: if anything stops between here and the confirmation,
         # the application is never sent again without you saying so
@@ -506,7 +518,12 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
                 raise Stuck("submit_unconfirmed", "Submit was clicked but Workday showed no confirmation. Check "
                                                   "the open tab: if it went through, click I submitted it")
         else:
-            outcome, info = await after_click(page, ref.ats, hints, before, before_problem=before_problem)
+            if look is not None:
+                outcome, info = await anysite.after_submit(page, hints, look)
+            else:
+                outcome, info = await after_click(page, ref.ats, hints, before, before_problem=before_problem)
+            if outcome == "more":
+                return await _more_pages(ctx, posting_key, page, hints)
             if outcome == "code":
                 return await code_from_mail(ctx, posting_key, page, sub, info, clicked)
             if outcome == "error":
@@ -535,7 +552,7 @@ async def _record_submitted(ctx, posting_key: str, page, sub, sent: list[dict]) 
     det = led.details(posting_key) or {}
     await safe_screenshot(page, sub / "after_submit.png")
     write_record(sub, posting, sent, resume, generated, det.get("description_text", ""),
-                 led.score(posting_key), {"final_url": page.url})
+                 (led.score(posting_key) or {}), {"final_url": page.url})
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     led.upsert_application(posting_key, submission_dir=str(sub), submitted_at=now)
     led.set_state(posting_key, SUBMITTED)
@@ -543,6 +560,74 @@ async def _record_submitted(ctx, posting_key: str, page, sub, sent: list[dict]) 
         ctx.writeback.queue(posting_key, applied_change())
     ctx.take_tab(posting_key)               # done with it, but it stays open for you to see
     return {"state": SUBMITTED, "detail": str(sub)}
+
+
+async def _more_pages(ctx, posting_key: str, page, hints: dict) -> dict:
+    """The site took this page and shows another: nothing was sent as a whole yet. Fill it, and
+    you approve again."""
+    led = ctx.ledger
+    led.upsert_application(posting_key, submit_clicked_at=None)
+    ctx.remember_tab(posting_key, page)
+    log.info("    %s showed another page after Submit; filling it", hints["label"])
+    ready = await anysite.resume(ctx, page, posting_key)
+    n = len((led.application(posting_key) or {}).get("missing") or [])
+    return {"state": led.get(posting_key).state,
+            "detail": f"{hints['label']} took that page and showed another one. " + (
+                "It is filled: check it, then click Approve & submit again" if ready else
+                f"It has {n} question(s) for you")}
+
+
+async def type_code(root, code: str) -> str | None:
+    """Type an emailed code into the page's boxes and confirm it. None, or what is wrong."""
+    code = re.sub(r"\s+", "", code or "")
+    inputs, length = await code_fields(root)
+    if not inputs:
+        return "the form is not asking for a code (any more). Check the tab"
+    if length and len(code) != length:
+        return f"the code has {length} characters; you typed {len(code)}"
+    if len(inputs) > 1:                        # one box per character
+        for box, ch in zip(inputs, code):
+            await box.fill("")
+            await box.type(ch, delay=30)
+    else:
+        await inputs[0].fill("")
+        await inputs[0].type(code, delay=30)
+    if not await root.locator(CODE_BOX).count() and not await root.evaluate(CODE_SUBMIT_JS):
+        await inputs[-1].press("Enter")
+    return None
+
+
+async def _enter_code_on_the_way(ctx, posting_key: str, page, code: str) -> dict:
+    """A code asked for by a site in ats/sites.py: before its form (Oracle), or after Submit."""
+    import asyncio
+    led = ctx.ledger
+    hints = form_hints(parse_key(posting_key).ats)
+    lk = await anysite.look(page, hints, applied=True)
+    if lk.state != "code":
+        return {"state": STUCK, "detail": "the form is not asking for a code (any more). Click Keep filling"}
+    why = await type_code(lk.root, code)
+    if why:
+        return {"state": STUCK, "detail": why}
+    for _ in range(20):
+        await asyncio.sleep(1)
+        now = await anysite.look(page, hints, applied=True)
+        if now.state not in ("code", "loading"):
+            break
+    else:
+        return {"state": STUCK, "detail": "the site did not take that code. Check the email and try again"}
+    if now.state == "submitted":
+        app = led.application(posting_key) or {}
+        sub = Path(app["submission_dir"]) if app.get("submission_dir") else submission_dir(
+            ctx.paths.submissions, dict(led.get(posting_key).data))
+        return await _record_submitted(ctx, posting_key, page, sub, app.get("fill_plan") or [])
+    led.upsert_application(posting_key, submit_clicked_at=None)
+    try:
+        ready = await anysite.resume(ctx, page, posting_key)
+    except Stuck as e:
+        _stuck(ctx, posting_key, e, page)
+        return {"state": STUCK, "detail": str(e)}
+    return {"state": led.get(posting_key).state, "detail": "the code was taken and the form is filled" if ready else
+            "the code was taken; the form has questions for you"}
 
 
 async def _needs_code(ctx, posting_key: str, page, sub, info: str) -> dict:
@@ -586,7 +671,7 @@ async def code_from_mail(ctx, posting_key: str, page, sub, info: str, since: dat
                                  f"{int(ctx.profile.mail.wait_s)}s)")
     ctx.remember_tab(posting_key, page)
     res = await enter_code(ctx, posting_key, code)
-    if res["state"] == SUBMITTED:
+    if res["state"] in (SUBMITTED, READY, NEEDS_INPUT):       # the last two: more pages came after it
         return res
     if ctx.ledger.get(posting_key).state != STUCK:
         if await _code_prompt(page):
@@ -605,6 +690,8 @@ async def enter_code(ctx, posting_key: str, code: str) -> dict:
                                           "with a new code, then click I submitted it"}
     page = ctx.open_tabs[posting_key]
     hints = form_hints(parse_key(posting_key).ats)
+    if hints.get("walk"):
+        return await _enter_code_on_the_way(ctx, posting_key, page, code)
     code = re.sub(r"\s+", "", code or "")
     inputs, length = await code_fields(page)
     if not inputs:
@@ -656,7 +743,7 @@ async def mark_manual(ctx, bs, posting_key: str) -> dict:
     det = led.details(posting_key) or {}
     resume = ctx.resumes.path(app["resume_file"]) if app.get("resume_file") else None
     write_record(sub, posting, app.get("fill_plan") or [], resume, [], det.get("description_text", ""),
-                 led.score(posting_key), {"mode": "submitted by hand"})
+                 (led.score(posting_key) or {}), {"mode": "submitted by hand"})
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     led.upsert_application(posting_key, submission_dir=str(sub), submitted_at=now)
     led.set_state(posting_key, SUBMITTED_MANUAL)
@@ -689,7 +776,7 @@ async def record_already_applied(ctx, posting_key: str, err, page=None, keep_ope
         await safe_screenshot(page, sub / "already_applied.png")
     det = led.details(posting_key) or {}
     write_record(sub, posting, app.get("fill_plan") or [], None, [], det.get("description_text", ""),
-                 led.score(posting_key), {"mode": "already applied", "detail": str(err)})
+                 (led.score(posting_key) or {}), {"mode": "already applied", "detail": str(err)})
     day = applied_day(getattr(err, "when", ""))
     at = f"{day.isoformat()}T12:00:00Z" if day else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     led.upsert_application(posting_key, submission_dir=str(sub), submitted_at=at, stuck_reason=None)

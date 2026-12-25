@@ -293,6 +293,18 @@ class Ledger:
                         (*args, key))
         self._event(key, f"state:{new}", reason if detail is None else f"{reason or ''} {detail}".strip())
 
+    def take_by_hand(self, key: str) -> None:
+        """You asked for this posting by its link: ready to fill, whatever the filters or an
+        earlier skip said. Never one that was sent, or is in the queue."""
+        row = self.get(key)
+        if row is None or row.state in (*LANES, FILLING, SUBMITTED, SUBMITTED_MANUAL) or self.submit_clicked(key):
+            raise IllegalTransition(f"{key}: {row.state if row else 'unknown'} cannot be taken by hand")
+        with self.tx():
+            self.db.execute("UPDATE postings SET state=?, reason=NULL, error_count=0, updated_at=? WHERE posting_key=?",
+                            (SCORED, now_iso(), key))
+            self.db.execute("DELETE FROM applications WHERE posting_key=?", (key,))
+            self._event(key, "try_link", None)
+
     def postings_in(self, states: Iterable[str]) -> list[PostingRow]:
         states = list(states)
         q = (f"SELECT * FROM postings WHERE state IN ({','.join('?' * len(states))}) "
@@ -472,7 +484,7 @@ class Ledger:
         with self.tx():
             for k in keys:
                 # never scored (it stopped while reading or scoring the job): start it over there
-                back = SCORED if self.score(k) is not None else DISCOVERED
+                back = SCORED if self.score(k) is not None or self.event_count(k, "try_link") else DISCOVERED
                 self.db.execute("UPDATE postings SET state=?, reason=NULL, error_count=0, updated_at=? "
                                 "WHERE posting_key=?", (back, now_iso(), k))
                 self.db.execute("DELETE FROM applications WHERE posting_key=?", (k,))

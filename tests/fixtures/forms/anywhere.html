@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Backend Engineer | Northwind</title>
+<!-- A company's own careers page nobody has written an adapter for. -->
+<style>.trap{position:absolute;left:-5000px}.pick{position:relative}.menu{display:none}.menu.open{display:block}</style>
+<header><nav><a href="#">Jobs</a><input name="q" placeholder="Search"></nav></header>
+<main id="m"></main>
+<div class="x9f" id="ck"><p>This website uses cookies to improve your experience.</p><button>Accept all</button><button onclick="window.declined=true;document.querySelector('#ck').remove()">Decline all</button></div>
+<footer><form><input type="email" placeholder="Your email for our newsletter"><button type="button">Subscribe</button></form></footer>
+<script>
+const main=document.querySelector('#m'); window.sent=false;
+if(!location.hash.includes('/apply')) main.innerHTML='<h1>Backend Engineer</h1><p>'+'Northwind builds Python services for shops. '.repeat(20)+'</p><a class="btn" target="_blank" href="#/apply">Apply now</a><a class="btn" href="#">Apply with LinkedIn</a>';
+addEventListener('hashchange',()=>location.reload());
+if(location.hash.includes('/apply')){ main.innerHTML=`<h1>Your application</h1><form onsubmit="return false">
+ <div class="row"><span class="lbl">Name</span><sup>*</sup><input name="n" required></div>
+ <div class="row"><label>E-mail address*<input type="email" name="e"></label></div>
+ <div class="row"><p class="question-text">Phone</p><input type="tel" name="p" autocomplete="tel"></div>
+ <div class="row"><label for="ad">Address</label><input id="ad" value="Council Bluffs, United States"></div>
+ <div class="row"><label for="gh">Please leave your GitHub link if you have one:</label><input id="gh"></div>
+ <div class="trap"><label>Leave this empty<input name="hp" required></label></div>
+ <div class="row"><div>How many years of Python experience do you have? *</div><input type="number" name="y" required></div>
+ <div class="row pick"><div class="q-label">Notice period *</div><button type="button" aria-haspopup="listbox" id="np">Select...</button><ul class="menu" role="listbox"><li role="option">None</li><li role="option">1 month</li></ul></div>
+ <div role="radiogroup" aria-label="Will you need visa sponsorship in the future?" aria-required="true"><label><input type="radio" name="v" value="1"> Yes, I will</label><label><input type="radio" name="v" value="0"> No, I will not</label></div>
+ <div class="row"><button type="button" id="up">Upload resume</button><span id="fn"></span></div>
+ <div class="row"><label><input type="checkbox" name="c" required> I agree to the privacy policy *</label></div>
+ <button type="submit" id="s">Send application</button></form>`;
+ const b=document.querySelector('#np'),u=document.querySelector('.menu'); b.onclick=()=>u.classList.toggle('open'); u.onclick=e=>{b.textContent=e.target.textContent;u.classList.remove('open')};
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')u.classList.remove('open')});
+ document.querySelector('#up').onclick=()=>{const i=document.createElement('input');i.type='file';i.onchange=()=>{window.file=i.files[0].name;document.querySelector('#fn').textContent=i.files[0].name};i.click()};
+ document.querySelector('#s').onclick=()=>{window.sent=true;main.innerHTML='<h1>Application received</h1><p>Thank you.</p>'};
+}
+</script>

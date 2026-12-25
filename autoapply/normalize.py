@@ -27,6 +27,15 @@ def slug(text: str, max_len: int = 40) -> str:
     return (t[:max_len].rstrip("-")) or "x"
 
 
+def key_slug(posting_key: str, max_len: int = 80) -> str:
+    """A file name for a posting's key: a long one keeps its end apart with a short hash."""
+    import hashlib
+    whole = slug(posting_key, 10_000)
+    if len(whole) <= max_len:
+        return whole
+    return f"{slug(posting_key, max_len - 9)}-{hashlib.sha1(posting_key.encode()).hexdigest()[:8]}"
+
+
 def html_to_text(html: str) -> str:
     """Strip HTML (Greenhouse double-escapes its `content`) to readable text."""
     import html as _html

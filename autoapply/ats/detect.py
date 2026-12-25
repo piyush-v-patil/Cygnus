@@ -5,7 +5,10 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-SUPPORTED = ("greenhouse", "ashby", "lever", "workday")
+from . import sites
+
+CORE = ("greenhouse", "ashby", "lever", "workday")        # each has code of its own
+SUPPORTED = (*CORE, *sites.SITES)                          # the rest: one general form filler
 
 _GH = re.compile(r"^https?://(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_app\?for=)?"
                  r"([^/?#]+)/jobs/(\d+)", re.I)
@@ -13,6 +16,7 @@ _GH_EMBED = re.compile(r"greenhouse\.io/embed/job_app", re.I)
 _GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
 _LEVER = re.compile(r"^https?://jobs(?:\.eu)?\.lever\.co/([^/?#]+)/([0-9a-f-]{36})", re.I)
 _ASHBY = re.compile(r"^https?://jobs\.ashbyhq\.com/([^/?#]+)/([0-9a-f-]{36})", re.I)
+GH_NO_BOARD = "-"            # greenhouse.io/embed/job_app?token=123, without for=<board>
 _LINKEDIN = re.compile(r"^https?://([a-z]+\.)?linkedin\.com/", re.I)
 _WD_HOST = re.compile(r"^(?:([a-z0-9-]+)\.)?(wd\d+)\.(myworkdayjobs|myworkdaysite)\.com$", re.I)
 _LOCALE = re.compile(r"^[a-z]{2}(-[A-Za-z]{2})?$")
@@ -23,7 +27,7 @@ ID_PARAMS = {"gh_jid", "jobid", "job_id", "id", "jid", "for", "token"}
 
 @dataclass(frozen=True)
 class AtsRef:
-    ats: str                 # greenhouse | lever | ashby | workday | unsupported | linkedin
+    ats: str                 # one of SUPPORTED | unsupported | linkedin
     board_token: str | None
     job_id: str | None
 
@@ -32,8 +36,9 @@ class AtsRef:
         return self.ats in SUPPORTED and bool(self.board_token and self.job_id)
 
 
-def detect(url: str, company: str = "", gh_tokens: dict[str, str] | None = None) -> AtsRef:
-    """Work out which ATS hosts `url`.
+def detect(url: str, company: str = "", gh_tokens: dict[str, str] | None = None, any_site: bool = False) -> AtsRef:
+    """Work out which ATS hosts `url`. `any_site` (a link you pasted) takes a page on a site
+    the tool does not know as "web".
 
     `gh_tokens` maps lower-cased company name -> Greenhouse board token (from
     job-monitor's config/companies.yaml) and resolves `?gh_jid=` links that sit
@@ -53,12 +58,13 @@ def detect(url: str, company: str = "", gh_tokens: dict[str, str] | None = None)
         q = dict(parse_qsl(urlsplit(url).query))
         if q.get("for") and q.get("token"):
             return AtsRef("greenhouse", q["for"].lower(), q["token"])
+        if (q.get("token") or "").isdigit():        # the board is not named; the form opens without it
+            return AtsRef("greenhouse", GH_NO_BOARD, q["token"])
     m = _GH_JID.search(url)
     if m:
         token = (gh_tokens or {}).get(company.strip().lower())
         if token:
             return AtsRef("greenhouse", token.lower(), m.group(1))
-        return AtsRef("unsupported", None, m.group(1))
     m = _LEVER.match(url)
     if m:
         return AtsRef("lever", m.group(1).lower(), m.group(2).lower())
@@ -68,6 +74,13 @@ def detect(url: str, company: str = "", gh_tokens: dict[str, str] | None = None)
     wd = _workday(url)
     if wd:
         return wd
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    got = sites.find(host, parts.path, parts.query)
+    if got:
+        return AtsRef(*got)
+    if any_site and "." in host and not _WD_HOST.match(host):
+        return AtsRef("web", *sites.any_page(host, parts.path, parts.query, parts.fragment))
     return AtsRef("unsupported", None, None)
 
 
@@ -83,7 +96,8 @@ def _workday(url: str) -> AtsRef | None:
     if not m:
         return None
     segs = [s for s in parts.path.split("/") if s]
-    if segs and _LOCALE.match(segs[0]):
+    # a site can be called like a locale: https://gh.wd1.myworkdayjobs.com/gh/job/...
+    if segs and _LOCALE.match(segs[0]) and not (len(segs) > 1 and segs[1] in ("job", "details")):
         segs = segs[1:]
     tenant = m.group(1)
     if m.group(3).lower() == "myworkdaysite":
@@ -130,7 +144,12 @@ def posting_key(ref: AtsRef, url: str) -> str:
 
 
 def application_url(ref: AtsRef) -> str:
-    """The page that holds the application form. VERIFIED 2026-10-20 against live boards."""
+    """The page that holds the application form (or, on the sites in sites.py, leads to it).
+    The first four VERIFIED 2026-10-20 against live boards."""
+    if ref.ats in sites.SITES:
+        return sites.SITES[ref.ats].url(ref.board_token, ref.job_id)
+    if ref.ats == "greenhouse" and ref.board_token == GH_NO_BOARD:
+        return f"https://boards.greenhouse.io/embed/job_app?token={ref.job_id}"
     if ref.ats == "greenhouse":
         return f"https://job-boards.greenhouse.io/{ref.board_token}/jobs/{ref.job_id}"
     if ref.ats == "lever":
