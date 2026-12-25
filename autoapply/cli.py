@@ -105,12 +105,13 @@ def setup_logging(paths: Paths, verbose: bool, kind: str) -> Path:
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     fh.setLevel(logging.DEBUG)
     fh.addFilter(flt)
-    sh = logging.StreamHandler()
-    sh.setFormatter(logging.Formatter("%(message)s"))
-    sh.setLevel(logging.DEBUG if verbose else logging.INFO)
-    sh.addFilter(flt)
     root.addHandler(fh)
-    root.addHandler(sh)
+    if sys.stderr is not None:                     # the Windows app has no terminal
+        sh = logging.StreamHandler()
+        sh.setFormatter(logging.Formatter("%(message)s"))
+        sh.setLevel(logging.DEBUG if verbose else logging.INFO)
+        sh.addFilter(flt)
+        root.addHandler(sh)
     for noisy in ("urllib3", "httpx", "httpcore", "anthropic", "asyncio", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     return logfile

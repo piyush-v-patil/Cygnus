@@ -280,6 +280,8 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 <a href="/status" class="{{'on' if lane=='status'}}">Status</a>
 <a href="/settings" class="{{'on' if lane=='settings'}}">Settings</a></nav>
 <div class="top-right">
+{% if desk and desk.newer %}<form class="inline" method="post" action="/app/update"><input type="hidden" name="csrf" value="{{csrf}}">
+  <button class="primary" title="Downloads the update and starts Cygnus again. A batch that is filling is finished first.">Update to {{desk.newer}}</button></form>{% endif %}
 {% if test_mode %}<span class="test" title="Approving records the application as tested; nothing is submitted">TEST MODE</span>{% endif %}
 </div></div>
 {# the batch row: always there, always this height; only its words change #}

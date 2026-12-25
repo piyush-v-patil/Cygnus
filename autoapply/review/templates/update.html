@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cygnus</title><link rel="icon" href="/icon.svg" type="image/svg+xml">{% include "_app_style.html" %}</head>
+<body><main><div class="wait"><span class="spin" id="spin" aria-hidden="true"></span><h1>Updating Cygnus{% if s.newer %} to {{s.newer}}{% endif %}</h1>
+<p class="meta" id="note" role="status">Downloading…</p><div class="bar" style="max-width:320px"><span id="bar" style="width:{{s.pct}}%"></span></div>
+<p id="back" hidden><a href="/status">Back to Cygnus</a></p></div></main>
+<script>
+(function(){
+  var from = '{{s.version}}', note = document.getElementById('note'), gone = 0;
+  function say(t, stop){ note.textContent = t; document.getElementById('spin').hidden = !!stop; document.getElementById('back').hidden = !stop; }
+  setInterval(function(){
+    fetch('/app/state').then(function(r){ return r.json(); }).then(function(s){
+      if (s.version !== from) { location.href = '/'; return; }
+      document.getElementById('bar').style.width = s.pct + '%';
+      if (s.error) say(s.error, true);
+      else if (s.phase === 'downloading') say('Downloading… ' + s.pct + '%');
+      else if (s.phase === 'waiting') say('Downloaded. Starts again when the applications being filled are done.');
+      else if (s.phase === 'restarting') say('Starting the new version…');
+      else if (gone) say('The new version did not start, so the one before it is back.', true);
+      else say('Cygnus is up to date.', true);
+    }).catch(function(){ gone++; say('Starting the new version…'); });
+  }, 1000);
+})();
+</script></body></html>

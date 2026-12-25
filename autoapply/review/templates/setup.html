@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cygnus</title><link rel="icon" href="/icon.svg" type="image/svg+xml">{% include "_app_style.html" %}</head>
+{% macro head(name, title) %}<div class="head"><span class="tick" aria-hidden="true">✓</span><h2>{{title}}{% if steps[name] %} <span class="meta" style="font-weight:400">— done</span>{% endif %}</h2></div>{% endmacro %}
+{% macro note(name) %}{% if at == name %}{% if ok %}<p class="msg ok" role="status">{{ok}}</p>{% endif %}{% if bad %}<p class="msg bad" role="alert">{{bad}}</p>{% endif %}{% endif %}{% endmacro %}
+{% macro csrf_in() %}<input type="hidden" name="csrf" value="{{csrf}}">{% endmacro %}
+<body><main id="top">
+{% if mode != 'setup' %}<div class="wait" role="status"><span class="spin" aria-hidden="true"></span><h1>Cygnus</h1><p class="meta" id="note">{{note}}</p></div>
+{% else %}
+<h1>Set up Cygnus</h1>
+<p class="meta">Your files, keys and passwords are saved on this PC. You can come back here later from Settings.</p>
+{% if error %}<p class="msg bad" role="alert">{{error}}</p>{% endif %}{{ note('top') }}
+
+<section id="browser" class="{{'done' if steps.browser}}">{{ head('browser', 'Browser for filling forms') }}
+  <div id="dl" {{'hidden' if steps.browser}}>
+  {% if browser_error %}<p class="msg bad" role="alert">{{browser_error}}</p>
+  <form method="post" action="/setup/browser">{{csrf_in()}}<button>Try again</button></form>
+  {% else %}<p class="meta">Downloading, about 170 MB, once. You can fill in the rest meanwhile. <span id="pct">{{pct}}%</span></p>
+  <div class="bar"><span id="dlbar" style="width:{{pct}}%"></span></div>{% endif %}</div>
+</section>
+
+<section id="resume" class="{{'done' if steps.resume}}">{{ head('resume', 'Your resume') }}{{ note('resume') }}
+  {% if resumes %}<p>{{resumes|join(', ')}}</p>{% endif %}
+  <form method="post" action="/setup/resume" enctype="multipart/form-data">{{csrf_in()}}
+    <label class="f">{{'Add or replace a PDF' if resumes else 'Choose a PDF'}}<br><input type="file" name="file" accept="application/pdf,.pdf" required style="margin-top:6px"></label>
+    <button>Add resume</button></form>
+  {% if p and resumes|length > 1 %}<form method="post" action="/setup/default-resume">{{csrf_in()}}
+    <label class="f">Default resume<select name="name">{% for r in resumes %}<option {{'selected' if r == default_resume}}>{{r}}</option>{% endfor %}</select></label><button>Save default</button></form>{% endif %}
+</section>
+
+<section id="key" class="{{'done' if steps.key}}">{{ head('key', 'Claude API key') }}{{ note('key') }}
+  <p class="meta">Claude scores jobs and answers form questions. Make a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.</p>
+  <form method="post" action="/setup/key">{{csrf_in()}}
+    <label class="f">{{'Replace the key' if steps.key else 'Key'}}<input type="password" name="value" autocomplete="off" placeholder="sk-ant-…" required></label>
+    <button>Check and save</button></form>
+</section>
+
+<section id="profile" class="{{'done' if steps.profile}}">{{ head('profile', 'What to apply to') }}{{ note('profile') }}
+<form method="post" action="/setup/profile">{{csrf_in()}}
+  <fieldset><legend>Job levels</legend><div class="opts">{% for v, l in tiers.items() %}<label><input type="checkbox" name="tiers" value="{{v}}" {{'checked' if v in (p.filters.tiers if p else ['newgrad', 'experienced'])}}>{{l}}</label>{% endfor %}</div></fieldset>
+  <fieldset><legend>Kinds of roles</legend><div class="opts">{% for v, l in roles.items() %}<label><input type="checkbox" name="roles" value="{{v}}" {{'checked' if v in (p.filters.roles if p else ['software', 'backend', 'fullstack'])}}>{{l}}</label>{% endfor %}</div></fieldset>
+  <label class="f">Where<select name="location" id="loc">{% for v, l in locations.items() %}<option value="{{v}}" {{'selected' if p and p.filters.location == v}}>{{l}}</option>{% endfor %}</select></label>
+  <label class="f" id="metros">Metro areas<input type="text" name="metros" value="{{p.filters.metros|join(', ') if p else ''}}" placeholder="Seattle, Austin"></label>
+
+  <label class="f">Work authorization <small>This decides which jobs are skipped and is checked on every form, so a mistake here is costly.</small>
+    <select name="status" id="status" required><option value="">Choose…</option>{% for v, l in visa.items() %}<option value="{{v}}" {{'selected' if p and p.visa.status == v}}>{{l}}</option>{% endfor %}</select></label>
+  <label class="c" id="future"><input type="checkbox" name="future" value="yes" {{'checked' if not p or p.visa.needs_sponsorship_future}}>I will need H-1B or other sponsorship later</label>
+  <label class="f" id="sponsor">Sponsorship filter<select name="sponsor_filter">{% for v, l in sponsor.items() %}<option value="{{v}}" {{'selected' if p and p.visa.sponsor_filter == v}}>{{l}}</option>{% endfor %}</select></label>
+  <label class="c"><input type="checkbox" name="skip_us" id="skip_us" value="yes" {{'checked' if not p or p.visa.skip_us_person_roles}}>Skip jobs that need US citizenship or a clearance</label>
+
+  <label class="c"><input type="checkbox" name="use_jm" id="use_jm" value="yes" {{'checked' if jm or not p}}>Get jobs from a job-monitor repository on GitHub</label>
+  <div id="jm">
+  <label class="f">Repository<input type="text" name="repo" value="{{jm.repo if jm else 'Piyush-v-patil/job-monitor'}}"></label>
+  <label class="f">Branch<input type="text" name="branch" value="{{jm.branch if jm else 'main'}}"></label>
+  <label class="c"><input type="checkbox" name="writeback" value="yes" {{'checked' if not jm or jm.writeback}}>Mark jobs as applied or skipped there too</label>
+  <label class="f">GitHub token <small>{{'Saved. Type a new one to replace it.' if saved.GITHUB_TOKEN else 'Needed to mark jobs: a fine-grained token with Contents: read and write.'}}</small><input type="password" name="token" autocomplete="off"></label></div>
+
+  <label class="c"><input type="checkbox" name="confirmed" value="yes" required>My work authorization above is correct</label>
+  <button class="{{'primary' if not steps.profile}}">Save</button></form>
+</section>
+
+<section id="simplify" class="{{'done' if steps.simplify}}">{{ head('simplify', 'Simplify') }}{{ note('simplify') }}
+  <p class="meta">Simplify Copilot fills most of each form. Cygnus uses its own copy, in its own browser.</p>
+  <form method="post" action="/setup/simplify">{{csrf_in()}}<button class="{{'primary' if not steps.simplify}}">{{'Get it again' if steps.simplify else 'Add Simplify'}}</button></form>
+  {% if steps.simplify %}<p>Sign in to Simplify once, and finish your profile there: work authorization, education, experience.</p>
+  <form method="post" action="/setup/login">{{csrf_in()}}
+  {% if login %}<input type="hidden" name="done" value="1"><p class="meta">The browser is open. Come back here when you have signed in.</p><button class="primary">I've signed in</button>
+  {% else %}<button id="signin" {{'disabled' if not steps.browser}}>Open the browser to sign in</button>{% endif %}</form>{% endif %}
+</section>
+
+<h2 style="margin-top:28px">Optional</h2>
+<section id="mail"><details {{'open' if at == 'mail'}}><summary>Email{{' — connected' if saved.MAIL_APP_PASSWORD}}</summary>{{ note('mail') }}
+  <p class="meta">Shows codes that job sites email you in a popup, and types them for you. Read-only. In Gmail, turn on 2-Step Verification, then make an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>.</p>
+  <form method="post" action="/setup/mail">{{csrf_in()}}<label class="f">Email address<input type="email" name="address" value="{{mail_address}}" required></label>
+  <label class="f">App password<input type="password" name="password" autocomplete="off" required></label><button>Connect</button></form></details></section>
+<section id="workday"><details {{'open' if at == 'workday'}}><summary>Workday{{' — saved' if saved.WORKDAY_PASSWORD}}</summary>{{ note('workday') }}
+  <p class="meta">Many large companies need an account on their own Workday site. Cygnus signs in with this login, and makes the account where you have none.</p>
+  <form method="post" action="/setup/workday">{{csrf_in()}}<label class="f">Email address<input type="email" name="address" value="{{workday_email}}" required></label>
+  <label class="f">Password for your Workday accounts<input type="password" name="password" autocomplete="off" required></label><button>Save</button></form></details></section>
+<section id="discord"><details {{'open' if at == 'discord'}}><summary>Discord{{' — connected' if saved.DISCORD_WEBHOOK_URL}}</summary>{{ note('discord') }}
+  <p class="meta">Pings you when an application needs an answer.</p>
+  <form method="post" action="/setup/discord">{{csrf_in()}}<label class="f">Webhook URL<input type="password" name="url" autocomplete="off" required></label><button>Connect</button></form></details></section>
+
+<div class="start"><form method="post" action="/setup/start">{{csrf_in()}}<div><span class="meta" id="left">{{ 'Ready.' if ready else left ~ (' step' if left == 1 else ' steps') ~ ' left' }}</span>
+  <button class="primary" id="startbtn" {{'disabled' if not ready}}>Start Cygnus</button></div></form></div>
+{% endif %}
+</main>
+<script>
+(function(){
+  var mode = '{{mode}}', login = {{'true' if login else 'false'}}, failed = {{'true' if browser_error else 'false'}};
+  function $(id){ return document.getElementById(id); }
+  function show(){
+    if (!$('status')) return;
+    $('metros').hidden = $('loc').value !== 'metros';
+    $('future').hidden = $('status').value !== 'opt_stem_opt';
+    $('sponsor').hidden = $('status').value === 'citizen_gc' || !$('status').value;
+    $('jm').hidden = !$('use_jm').checked;
+  }
+  show(); document.addEventListener('change', show);
+  document.querySelectorAll('form').forEach(function(f){ f.addEventListener('submit', function(){
+    var b = f.querySelector('button'); setTimeout(function(){ b.disabled = true; }, 0); }); });
+  setInterval(function(){
+    fetch('/setup/state').then(function(r){
+      if (r.status === 404) { location.href = '/'; return null; }       // the review app has taken over
+      return r.json();
+    }).then(function(s){
+      if (!s) return;
+      if (s.mode !== mode || s.login !== login || (!!s.browser_error) !== failed) { location.replace('/setup' + location.hash); return; }
+      if ($('note')) $('note').textContent = s.note;
+      if (!$('dl')) return;
+      if ($('dlbar')) { $('dlbar').style.width = s.pct + '%'; $('pct').textContent = s.pct + '%'; }
+      if (s.steps.browser && !$('dl').hidden) {
+        $('dl').hidden = true; $('browser').className = 'done'; if ($('signin')) $('signin').disabled = false;
+        var n = Object.keys(s.steps).filter(function(k){ return !s.steps[k]; }).length;
+        $('left').textContent = n ? n + (n === 1 ? ' step' : ' steps') + ' left' : 'Ready.'; $('startbtn').disabled = n > 0;
+      }
+    }).catch(function(){});
+  }, 1000);
+})();
+</script></body></html>

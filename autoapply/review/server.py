@@ -10,6 +10,7 @@ import contextlib
 import contextvars
 import logging
 import secrets
+import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -212,6 +213,12 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                 return HTMLResponse("Forbidden origin", status_code=403)
         return await call_next(request)
 
+    desk = ctx.desktop
+    if desk is not None:
+        from ..desktop import add_routes
+        desk.busy = lambda: sess.filling or sess.lock.locked()
+        add_routes(app, desk, sess.csrf)
+
     class Busy(Exception):
         """An action that needs the tool's browser, while a batch is filling there."""
 
@@ -314,7 +321,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "counts": counts, "lane_titles": LANE_TITLES, "spend": led.month_spend(),
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
-            "mail_on": ctx.profile.mail.enabled,
+            "mail_on": ctx.profile.mail.enabled, "desk": desk.state() if desk is not None else None,
             "show_codes": ctx.profile.mail.enabled and ctx.profile.mail.show_codes,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
             "keep_going": sess.keep_going, "auto_armed": sess.auto_armed, "auto_blocked": sess.auto_blocked,
@@ -890,7 +897,6 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "WHERE p.state IN ('submitted', 'submitted_manual') AND a.submitted_at >= ?",
             (datetime.now(timezone.utc).strftime("%Y-%m-01"),)).fetchone()[0]
         health = getattr(ctx, "last_health", None)
-        import sys
         return page(request, "status.html", lane="status", run=run, states=states, reasons=reasons,
                     pending=pending, sent_month=sent, health=health, checking=sess.checking,
                     sched=ctx.profile.schedule, windows=sys.platform == "win32")
@@ -1489,7 +1495,8 @@ def finish_session(ctx, sess: Session) -> None:
 
 async def _serve(app, port: int, open_browser: bool) -> None:
     import uvicorn
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio")
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio",
+                            **({"log_config": None} if sys.stdout is None else {}))      # no terminal: the Windows app
     server = app.state.server = uvicorn.Server(config)
     url = f"http://127.0.0.1:{port}/"
     print(f"Review queue: {url}  (Ctrl+C to end the session)")
