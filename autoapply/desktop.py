@@ -1,7 +1,7 @@
 """The Windows app: no terminal. An icon near the clock, the review app in its own window,
 setup screens until everything is in place (setup_app.py), and updates from GitHub.
 
-`python -m autoapply.desktop` is what Cygnus.exe starts. One process does everything: it
+`python -m autoapply.desktop` is what the Cygnus icon starts. One process does everything: it
 serves the setup screens, then the review app, on the same local address, so the window
 stays open across both.
 """
@@ -31,7 +31,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def icon_image(size: int = 64):
-    """The app icon (server.ICON_SVG) as a picture, for the tray, Cygnus.exe and the installer."""
+    """The app icon (server.ICON_SVG) as a picture, for the tray, the shortcuts and the installer."""
     from PIL import Image, ImageDraw
     k = 4                                              # drawn larger, then scaled down: smooth edges
     s = size * k / 64
@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         if icon is not None:
             icon.stop()
         if desk is not None and desk.reason == "restart":
-            subprocess.Popen([str(desk.root / "Cygnus.exe"), "--after", str(os.getpid()), "--no-window",
+            subprocess.Popen([*updates.launcher(desk.root), "--after", str(os.getpid()), "--no-window",
                               "--profile-dir", str(paths.root), "--port", str(desk.port)], close_fds=True)
 
 

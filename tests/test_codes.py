@@ -174,9 +174,9 @@ def test_the_popup_on_the_screen_gets_every_change(make_ctx, monkeypatch, tmp_pa
     fake.write_text(f"#!{sys.executable}\nimport sys\nfor line in sys.stdin:\n"
                     f"    open({str(out)!r}, 'a').write(line)\n    print('x1', flush=True)\n")
     fake.chmod(0o755)
-    monkeypatch.setattr(popup, "BUILT", fake)
+    monkeypatch.setattr(popup, "PROGRAM", [str(fake)])
     gone = []
-    p = popup.ScreenPopup(tmp_path, gone.append)
+    p = popup.ScreenPopup(gone.append)
     p.off = False
     code = {"id": "x1", "company": "Acme\tInc", "code": "ABCD1234", "at": "1970-01-01T00:01:00Z"}
     p.show([code])
@@ -185,3 +185,9 @@ def test_the_popup_on_the_screen_gets_every_change(make_ctx, monkeypatch, tmp_pa
     p.close()
     sent = [base64.b64decode(x).decode() for x in out.read_text().split("\n")[:-1]]
     assert sent == ["x1\tAcme Inc\tABCD1234\t60", ""] and "x1" in gone
+
+    from autoapply.popup_window import Code, ago, colour, read_codes
+    assert read_codes(popup.encode([code, {**code, "id": "x2", "company": "Müller"}]).decode()) == [
+        Code("x1", "Acme Inc", "ABCD1234", 60), Code("x2", "Müller", "ABCD1234", 60)]
+    assert read_codes(popup.encode([]).decode()) == []
+    assert (ago(100, 130), ago(100, 230)) == ("just now", "2 min ago") and colour(0x1F6FEB) == 0xEB6F1F
