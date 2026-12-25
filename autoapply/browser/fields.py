@@ -158,11 +158,15 @@ async def combobox_options(page, f: Field, limit: int = 200) -> list[str]:
     loc = page.locator(_sel(f.key)).first
     try:
         await loc.click(timeout=5000)
-        await page.wait_for_timeout(400)
-        opts = await safe_evaluate(page,
-            """() => [...document.querySelectorAll('[role=option]')]
-                 .filter(o => o.offsetParent !== null).map(o => o.textContent.replace(/\\s+/g,' ').trim())
-                 .filter(Boolean)""")
+        opts, until = [], asyncio.get_running_loop().time() + 0.4
+        while True:                               # drawn, and the same list twice; 0.4 s at most
+            await page.wait_for_timeout(80)
+            seen, opts = opts, await safe_evaluate(page,
+                """() => [...document.querySelectorAll('[role=option]')]
+                     .filter(o => o.offsetParent !== null).map(o => o.textContent.replace(/\\s+/g,' ').trim())
+                     .filter(Boolean)""")
+            if opts and opts == seen or asyncio.get_running_loop().time() >= until:
+                break
     except Exception as e:  # noqa: BLE001
         log.debug("could not read options of %s: %s", f.key, e)
         opts = []

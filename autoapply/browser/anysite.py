@@ -25,6 +25,7 @@ from importlib import resources
 from ..ats import detect, form_hints, parse_key
 from ..ledger import NEEDS_INPUT, READY
 from ..normalize import key_slug, normalize_question
+from .ahead import Ahead
 from .fields import CHOICE_KINDS, NAVIGATED, Field, FillError, _set_checked, fill_field, safe_screenshot
 from .workday import NeedsInputError, ReviewFirst, in_front, known_answers  # noqa: F401 - part of this interface
 
@@ -681,11 +682,15 @@ async def _settled(page, hints: dict, quiet_s: float = 1.5, timeout_s: float = 2
 
 async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True) -> Look:
     """Fill the page that is showing. What only you can answer goes to run.missing."""
-    from .fill import PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note
+    from .fill import PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note, stop_if_applied
     before = {f.key: f.value for f in lk.fields}
     run.guessed = {f.key for f in lk.fields if f.kind == "text" and not f.empty}
+    ahead = None
     if simplify:
         run.step(f"{lk.name(1)}: Simplify autofill")
+        if not run.no_simplify:
+            await stop_if_applied(page)
+            ahead = await Ahead.start(ctx, page, lk.fields, run.posting, run.desc, run.resume_text, known=run.known)
         await _simplify(ctx, page, run)
         lk = await look(page, run.hints)
     by_simplify = {f.key for f in lk.fields if not f.empty and not (before.get(f.key) or "").strip()}
@@ -709,7 +714,8 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True) -> Loo
         seen |= {f.key for f in new}
         await fill_known_facts(ctx, page, new, run)
         await fill_blanks(ctx, page, new, skip | {p.key for p in run.plan} | {m["key"] for m in run.missing}, run.plan,
-                          run.missing, run.generated, run.posting, run.desc, run.resume_text, run.step, known=run.known)
+                          run.missing, run.generated, run.posting, run.desc, run.resume_text, run.step, known=run.known,
+                          ahead=ahead)
         await asyncio.sleep(0.4)
         lk = await look(page, run.hints)
     await final_check(page, run.hints, run.plan, run.missing)

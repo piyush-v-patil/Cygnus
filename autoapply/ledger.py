@@ -174,6 +174,10 @@ class _SharedDB:
         with self._lock:
             return self._conn.executescript(script)
 
+    def held(self):
+        """`with db.held():` keeps the connection to this thread until the block ends."""
+        return self._lock
+
     def __getattr__(self, name):
         return getattr(self._conn, name)
 
@@ -201,24 +205,27 @@ class Ledger:
 
     @contextmanager
     def tx(self):
-        """A write transaction; nested use joins the outer one."""
-        if self._depth:
-            self._depth += 1
+        """A write transaction; nested use joins the outer one. Other threads (scoring goes on
+        while forms fill) wait until it is over: a statement of theirs in the middle of it
+        would be undone with it. Never `await` inside one."""
+        with self.db.held():
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                return
+            self.db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
             try:
                 yield
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
             finally:
-                self._depth -= 1
-            return
-        self.db.execute("BEGIN IMMEDIATE")
-        self._depth = 1
-        try:
-            yield
-            self.db.execute("COMMIT")
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
-        finally:
-            self._depth = 0
+                self._depth = 0
 
     # ------------------------------------------------------------ postings --
     def get(self, key: str) -> PostingRow | None:

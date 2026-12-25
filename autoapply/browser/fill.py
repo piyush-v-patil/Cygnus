@@ -25,6 +25,7 @@ from ..llm.cover_letter import render_pdf, write_cover_letter
 from ..normalize import key_slug, normalize_question
 from ..questions import standing_value
 from .activity import UserActivity
+from .ahead import Ahead, field_listing
 from .fields import Field, FillError, combobox_options, safe_screenshot, enumerate_fields, fill_field
 from .simplify import SimplifyError, already_applied, autofill
 
@@ -224,7 +225,42 @@ def form_url(ctx, posting_key: str) -> str:
     return override(posting_key) if override else application_url(parse_key(posting_key))
 
 
-async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
+COUNT_JS = """() => document.readyState === 'complete' ?
+    [...document.querySelectorAll('input, select, textarea, button')].map(e => e.id + e.name + e.type).join() : null"""
+
+
+async def _drawn(page, still_s: float = 1.5) -> None:
+    """Until the page is loaded and its form has stopped changing for `still_s`."""
+    loop = asyncio.get_running_loop()
+    last, since = None, loop.time()
+    while True:
+        try:
+            now = await page.evaluate(COUNT_JS)
+        except Exception:  # noqa: BLE001 - it is moving to another page: look again
+            now = None
+        if now is None or now != last:
+            last, since = now, loop.time()
+        elif loop.time() - since >= still_s:
+            return
+        await asyncio.sleep(0.25)
+
+
+async def _settled(page, limit_s: float = 8) -> None:
+    """The page went quiet, or its form is drawn: whichever is first. Many boards never go
+    quiet (analytics, chat), and waiting for that took the whole limit on every form."""
+    waits = [asyncio.ensure_future(page.wait_for_load_state("networkidle", timeout=limit_s * 1000)),
+             asyncio.ensure_future(_drawn(page))]
+    try:
+        await asyncio.wait(waits, timeout=limit_s, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in waits:
+            w.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
+
+
+async def open_form(page, url: str, hints: dict, timeout_s: float, typing: bool = True) -> None:
+    """`typing`: the caller types into it right away (replay), so the page gets all the time it
+    may need to be ready for that. Before a Simplify fill, a drawn form is enough."""
     try:
         resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
     except Exception as e:  # noqa: BLE001
@@ -234,7 +270,10 @@ async def open_form(page, url: str, hints: dict, timeout_s: float) -> None:
     try:
         await page.wait_for_selector("input[type=file], textarea, input[type=text], input[type=email]",
                                      state="attached", timeout=timeout_s * 1000)
-        await page.wait_for_load_state("networkidle", timeout=8000)
+        if typing:
+            await page.wait_for_load_state("networkidle", timeout=8000)
+        else:
+            await _settled(page)
     except Exception:  # noqa: BLE001 - networkidle never settling is normal on some boards
         pass
     if await posting_gone(page):
@@ -463,8 +502,11 @@ async def _fill_on_page(ctx, page, posting_key, ref, hints, resume_name, resume_
     missing: list[dict] = []
     generated: list[str] = []
     step("opening the form")
-    await open_form(page, form_url(ctx, posting_key), hints, ctx.profile.browser.page_timeout_s)
-    before = {f.key: f.value for f in await enumerate_fields(page, hints)}
+    await open_form(page, form_url(ctx, posting_key), hints, ctx.profile.browser.page_timeout_s, typing=False)
+    opened = await enumerate_fields(page, hints)
+    before = {f.key: f.value for f in opened}
+    await stop_if_applied(page)                   # before Claude is asked anything
+    ahead = await Ahead.start(ctx, page, opened, posting, desc, resume_text)
     step("Simplify autofill")
     await run_simplify(ctx, page, hints)
     fields = await enumerate_fields(page, hints)
@@ -488,7 +530,7 @@ async def _fill_on_page(ctx, page, posting_key, ref, hints, resume_name, resume_
         raise Stuck("resume_upload_failed", "no resume file field found")
 
     await fill_blanks(ctx, page, fields, {rf.key} if rf is not None else set(), plan, missing, generated,
-                      posting, desc, resume_text, step)
+                      posting, desc, resume_text, step, ahead=ahead)
 
     step("checking the filled form")
     await final_check(page, hints, plan, missing)
@@ -520,10 +562,11 @@ async def final_check(page, hints: dict, plan: list, missing: list) -> None:
 
 
 async def fill_blanks(ctx, page, fields: list[Field], skip: set[str], plan: list, missing: list, generated: list,
-                      posting: dict, desc: str, resume_text: str, step, known: dict | None = None) -> None:
+                      posting: dict, desc: str, resume_text: str, step, known: dict | None = None,
+                      ahead: Ahead | None = None) -> None:
     """Fill what Simplify left empty: answers already given for this application
     (`known`, by question), the answer bank, your work preferences (profile `work:`),
-    a cover letter, then Claude. What none
+    a cover letter, then Claude (`ahead`: what it was asked while Simplify filled). What none
     of them may answer goes to `missing`."""
     profile = ctx.profile
     known = known or {}
@@ -581,9 +624,9 @@ async def fill_blanks(ctx, page, fields: list[Field], skip: set[str], plan: list
 
     if to_claude:
         step(f"asking Claude about {len(to_claude)} blank field(s)")
-        listing = [{"id": f.key, "label": f.label, "type": f.kind if f.kind != "text" else (f.input_type or "text"),
-                    "options": f.options, "required": f.required, "max_length": f.max_length} for f in to_claude]
-        verdicts = await asyncio.to_thread(answer_fields, ctx.llm, profile, resume_text, posting, desc, listing)
+        verdicts = await ahead.take(to_claude) if ahead is not None else {}
+        listing = [field_listing(f) for f in to_claude if f.key not in verdicts]
+        verdicts |= await asyncio.to_thread(answer_fields, ctx.llm, profile, resume_text, posting, desc, listing)
         for f in to_claude:
             v = verdicts.get(f.key) or {"kind": "needs_user"}
             if v["kind"] == "needs_user":
@@ -666,14 +709,16 @@ def record_gone(ctx, key: str, detail: str, stats=None) -> None:
 
 
 # --------------------------------------------------------- worker pool --
-async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
+async def fill_many(ctx, keys, stats, session=None) -> None:
+    """Fill these postings: a list of keys, or a run's Feed, which goes on while it scores."""
     from .launch import BrowserSession, let_rest
     from ..pipeline import fail
+    from ..pipeline import Feed
     led = ctx.ledger
     user = await watch_user(ctx)
-    # newest first, as selected; Workday and the like last: each one holds the browser's front for its
-    # whole walk, so single-page forms go first instead of waiting behind it
-    pending = [k for k in keys if not is_walk(k)] + [k for k in keys if is_walk(k)]
+    feed = keys if isinstance(keys, Feed) else None       # more to come while the run still scores
+    pending: list[str] = []
+    total = 0
     busy: set[str] = set()                    # companies with a form in flight
     busy_keys: set[str] = set()               # the postings in flight
     state = {"stop": None, "probe_done": not getattr(ctx, "simplify_probe_pending", False)}
@@ -681,14 +726,31 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
     def company(k: str) -> str:
         return (led.get(k).get("company") or k).strip().lower()
 
-    total = len(pending)
     done = {"n": 0}
-    ctx.fill_progress = {"done": 0, "total": total}      # for the review page's "3 of 10 filled"
+
+    def take(new: list[str]) -> None:
+        """Newest first, as selected; Workday and the like last: each one holds the browser's front
+        for its whole walk, so single-page forms go first instead of waiting behind it."""
+        nonlocal total
+        pending.extend(new)
+        pending.sort(key=is_walk)
+        total += len(new)
+        # for the review page's "3 of 10 filled"
+        ctx.fill_progress = {"done": done["n"], "total": total, "more": feed is not None and not feed.over}
+
+    def more_to_come() -> bool:
+        if feed is None:
+            return False
+        over = feed.over                           # asked first: what came before it closed is taken below
+        take(feed.take())
+        return not over
+
+    take(feed.take() if feed is not None else keys)
 
     async def handle(bs, key):
         row = led.get(key)
         done["n"] += 1
-        ctx.fill_progress = {"done": done["n"], "total": total}
+        ctx.fill_progress = {**ctx.fill_progress, "done": done["n"]}
         if key.startswith("workday:"):
             from .workday import account_blocked, company_of
             if account_blocked(ctx, key):          # sign-in there failed earlier in this run
@@ -788,6 +850,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
                 # you clicked Stop in the review app: the forms already open finish, no new one starts
                 state["user_stop"] = True
                 return
+            more = more_to_come()
             # one in-flight form per company (§8.1); asyncio is single-threaded,
             # so nothing can slip in between this check and busy.add()
             # one company at a time, and one Workday application at a time (it needs the front)
@@ -795,7 +858,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             key = next((k for k in pending if company(k) not in busy
                         and not (wd_busy and is_walk(k))), None)
             if key is None:
-                if not pending:
+                if not pending and not more:
                     return
                 await asyncio.sleep(0.3)
                 continue
@@ -825,6 +888,8 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
         else:
             async with BrowserSession(ctx) as bs:
                 await go(bs)
+        while state.get("user_stop") and more_to_come():       # how many are left is known at the end
+            await asyncio.sleep(0.3)
     finally:
         _user.reset(token)
     if stats.get("corrected"):
@@ -855,5 +920,5 @@ def _mark_simplify_good(ctx):
         ctx.state_set("simplify_last_good_version", v)
 
 
-def run_fill(ctx, keys: list[str], stats) -> None:
+def run_fill(ctx, keys, stats) -> None:
     asyncio.run(fill_many(ctx, keys, stats))
