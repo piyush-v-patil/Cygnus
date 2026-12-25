@@ -62,8 +62,11 @@ def _pid_alive(pid: int) -> bool:
         import ctypes
         h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if h:
+            # an ended process can still be opened while anyone holds a handle to it
+            code = ctypes.c_ulong()
+            known = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
             ctypes.windll.kernel32.CloseHandle(h)
-            return True
+            return not known or code.value == 259        # STILL_ACTIVE
         return False
     try:
         os.kill(pid, 0)

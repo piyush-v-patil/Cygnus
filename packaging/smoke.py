@@ -51,6 +51,17 @@ def post(path: str, data: dict, **kw) -> str:
     return r.text
 
 
+def quit_app(exe: Path) -> None:
+    start = time.monotonic()
+    subprocess.run([str(exe), "--quit"], check=True, timeout=90)
+    took = time.monotonic() - start
+    print(f"ok: quit in {took:.1f} s", flush=True)
+    if took > 20:
+        for f in [*sorted((HOME / "logs").glob("*.log"))[-3:], HOME / "logs" / "closing.txt"]:
+            print(f"--- {f.name}\n{f.read_text(encoding='utf-8')[-6000:]}")
+        raise SystemExit("FAILED: quitting is slow")
+
+
 def main() -> None:
     HOME.mkdir(parents=True)
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(DIST / "test-update"))
@@ -104,7 +115,7 @@ def main() -> None:
     assert get("/setup/state").json()["steps"]["profile"]                       # settings survive
 
     # a version that cannot start: the launcher goes back by itself
-    subprocess.run([str(exe), "--quit"], check=True, timeout=90)
+    quit_app(exe)
     bad = APP / "app-99.0.1" / "autoapply"
     bad.mkdir(parents=True)
     (bad / "__init__.py").write_text("raise RuntimeError('broken')")
@@ -114,9 +125,8 @@ def main() -> None:
     subprocess.Popen([str(exe), "--no-window"])
     wait("a version that does not start is undone", lambda: get("/app/state").json()["version"] == "99.0.0", 90)
 
-    subprocess.run([str(exe), "--quit"], check=True, timeout=90)
+    quit_app(exe)
     assert not (HOME / "desktop.json").exists() and not (HOME / "autoapply.lock").exists()
-    print("ok: quit", flush=True)
     subprocess.run([str(APP / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES"], check=True, timeout=120)
     wait("uninstalling removes the app and keeps the profile", lambda: not exe.exists() and (HOME / "profile.yaml").exists(), 60)
 

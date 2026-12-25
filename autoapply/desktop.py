@@ -325,6 +325,10 @@ def main(argv: list[str] | None = None) -> int:
             _tell_user(f"Cygnus stopped: {type(e).__name__}: {e}\n\nDetails: {logfile}")
         return 1
     finally:
+        import faulthandler
+        log.info("closing (%s)", desk.reason if desk else "never opened")
+        stuck = open(paths.logs / "closing.txt", "w", encoding="utf-8")      # empty, unless closing hangs
+        faulthandler.dump_traceback_later(15, file=stuck)
         running.clear()
         if desk is not None and desk.lock is not None:
             desk.lock.__exit__()
