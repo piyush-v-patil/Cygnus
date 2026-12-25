@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import requests
+from fastapi import Request          # FastAPI looks route annotations up in the module
 
 from . import __version__, updates
 from .config import ConfigError, Paths, load_profile
@@ -211,7 +212,7 @@ class Desktop:
 def add_routes(app, desk: Desktop, csrf: str) -> None:
     """/app/...: what the pages (with their csrf token) and a second start (with the app's
     own token) can ask of the app."""
-    from fastapi import Form, HTTPException, Request
+    from fastapi import Form, HTTPException
     from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
     from .review.server import TEMPLATES

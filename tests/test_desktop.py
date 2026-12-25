@@ -222,6 +222,7 @@ def test_start_setup_review_and_quit(make_ctx, monkeypatch, tmp_path):
     assert f"Cygnus {updates.__version__}" in until("/status", "Check for updates")
     d.update = {"version": "9.0.0"}
     assert "Update to 9.0.0" in until("/queue", "/app/update")          # on every page
+    assert "Updating Cygnus to 9.0.0" in until("/app/update", "Updating Cygnus")
     ctx.__dict__.pop("ledger", None)
     requests.post(base + "/app/setup", data={"csrf": token(page)}, timeout=10)
     until("/setup", "Set up Cygnus")
