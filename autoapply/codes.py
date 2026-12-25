@@ -105,14 +105,19 @@ class CodeWatch:
         self._seen: set[str] = set()
         self._conn = None
         self._last_uid = 0
+        from .popup import ScreenPopup
+        self.popup = ScreenPopup(ctx.paths.generated, self.dismiss)
 
     def current(self) -> list[dict]:
         oldest = (now_utc() - SHOW_FOR).strftime("%Y-%m-%dT%H:%M:%SZ")
         return [c for c in self.codes if c["at"] >= oldest]
 
     def dismiss(self, code_id: str) -> None:
+        """Closed in the app or on the screen: gone from both."""
         self.codes = [c for c in self.codes if c["id"] != code_id]
         self.version += 1
+        if self.popup._proc is not None:
+            self.popup.show(self.current())
 
     # ---- the mailbox (blocking: runs in a worker thread) ----
     def _new_mail(self, box) -> list[EmailMessage]:
@@ -211,6 +216,8 @@ class CodeWatch:
                         if not failing:
                             log.warning("cannot look for emailed codes: %s (trying again every minute)", e)
                         failing, pause = True, RETRY_S
+                await asyncio.to_thread(self.popup.show, self.current() if self.ctx.profile.mail.show_codes else [])
                 await asyncio.sleep(pause)
         finally:
             self._drop()
+            self.popup.close()

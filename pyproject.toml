@@ -36,7 +36,7 @@ include = ["autoapply*"]
 version = {attr = "autoapply.__version__"}
 
 [tool.setuptools.package-data]
-autoapply = ["llm/prompts/*.md", "review/templates/*.html", "browser/*.js"]
+autoapply = ["llm/prompts/*.md", "review/templates/*.html", "browser/*.js", "popup.cs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

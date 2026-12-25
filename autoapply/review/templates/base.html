@@ -480,6 +480,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
       fetch('/codes/dismiss', {method: 'POST', body: fd}).catch(function(){});
     }
     function desktop(c){                          // once per code, also with several pages open
+      if ({{ 'true' if screen_popup else 'false' }}) return;        // it is on the screen already
       try {
         if (!('Notification' in window) || Notification.permission !== 'granted') return;
         var told = (localStorage.getItem('cygnus.codes') || '').split(' ');
@@ -499,7 +500,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
         copy.onclick = function(){ navigator.clipboard.writeText(c.code).then(function(){ copy.textContent = 'Copied'; }); };
         x.onclick = function(){ dismiss(c); };
         row.append(el('code', '', c.code), copy, x); p.append(top, row);
-        if (i === 0 && 'Notification' in window && Notification.permission === 'default') {
+        if (i === 0 && !{{ 'true' if screen_popup else 'false' }} && 'Notification' in window && Notification.permission === 'default') {
           var d = el('button', 'ghost desk', 'Also show codes on my desktop'); d.type = 'button';
           d.onclick = function(){ Notification.requestPermission().then(draw); };
           p.append(d);

@@ -87,6 +87,8 @@ def main() -> None:
     root.mkdir(parents=True)
     make_runtime(runtime)
     make_app(app, __version__)
+    from autoapply.popup import compile_popup
+    compile_popup(app / "autoapply" / "codes-popup.exe")
     (root / "current.txt").write_text(f"{runtime.name}\n{app.name}\n", encoding="ascii")
     shutil.copy(HERE / "autoapply.cmd", root)
     icon_image(256).save(DIST / "cygnus.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])

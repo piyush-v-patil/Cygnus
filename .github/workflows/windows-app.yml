@@ -23,6 +23,8 @@ jobs:
       - run: pip install -r packaging/requirements.txt
       - name: Build
         run: python packaging/build.py
+      - name: Code popup
+        run: python packaging/smoke_popup.py
       - name: Install, set up, update and uninstall
         run: |
           python packaging/build.py --test-update 99.0.0

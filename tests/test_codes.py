@@ -161,3 +161,27 @@ def test_the_popup_appears_in_an_open_page(make_ctx, monkeypatch):
             assert asyncio.get_running_loop().time() - start < 5
             await b.close()
     asyncio.run(go())
+
+
+def test_the_popup_on_the_screen_gets_every_change(make_ctx, monkeypatch, tmp_path):
+    """The window program itself is tested on Windows (packaging/smoke_popup.py); here a stand-in."""
+    import base64
+    import sys
+
+    import autoapply.popup as popup
+    out = tmp_path / "got"
+    fake = tmp_path / "fake"
+    fake.write_text(f"#!{sys.executable}\nimport sys\nfor line in sys.stdin:\n"
+                    f"    open({str(out)!r}, 'a').write(line)\n    print('x1', flush=True)\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(popup, "BUILT", fake)
+    gone = []
+    p = popup.ScreenPopup(tmp_path, gone.append)
+    p.off = False
+    code = {"id": "x1", "company": "Acme\tInc", "code": "ABCD1234", "at": "1970-01-01T00:01:00Z"}
+    p.show([code])
+    p.show([code])                                       # no change: not sent again
+    p.show([])
+    p.close()
+    sent = [base64.b64decode(x).decode() for x in out.read_text().split("\n")[:-1]]
+    assert sent == ["x1\tAcme Inc\tABCD1234\t60", ""] and "x1" in gone

@@ -323,6 +323,7 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
             "mail_on": ctx.profile.mail.enabled, "desk": desk.state() if desk is not None else None,
             "show_codes": ctx.profile.mail.enabled and ctx.profile.mail.show_codes,
+            "screen_popup": not sess.codes.popup.off,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
             "keep_going": sess.keep_going, "auto_armed": sess.auto_armed, "auto_blocked": sess.auto_blocked,
             "auto_status": auto_status(),
