@@ -660,7 +660,7 @@ def record_gone(ctx, key: str, detail: str, stats=None) -> None:
 
 # --------------------------------------------------------- worker pool --
 async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
-    from .launch import BrowserSession
+    from .launch import BrowserSession, let_rest
     from ..pipeline import fail
     led = ctx.ledger
     user = await watch_user(ctx)
@@ -770,6 +770,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             if page is not None and not page.is_closed():
                 if lane in (READY, NEEDS_INPUT, STUCK) and ctx.can_keep_tab():
                     ctx.remember_tab(key, page)
+                    await let_rest(page)
                     await user.watch(page)               # yours from here on
                 else:
                     await page.close()

@@ -25,6 +25,10 @@ jobs:
         run: python packaging/build.py
       - name: Code popup
         run: python packaging/smoke_popup.py
+      - name: Background tabs at full speed
+        run: |
+          python -m playwright install chromium
+          python packaging/smoke_tabs.py
       - name: Install, set up, update and uninstall
         run: |
           python packaging/build.py --test-update 99.0.0

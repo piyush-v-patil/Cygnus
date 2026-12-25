@@ -1,6 +1,7 @@
 """Submit an approved application (§8.8). The only module that clicks Submit."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -419,8 +420,10 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
             log.warning("could not recheck %s: %s", posting_key, e)
 
     from .workday import NeedsInputError, ReviewFirst
+    from .launch import drawing, let_rest
     try:
-        page = await get_ready_page(ctx, bs, app)
+        async with drawing(tab) if tab is not None else contextlib.nullcontext():
+            page = await get_ready_page(ctx, bs, app)
     except NeedsYou as e:
         await _show(e.page, raise_window)
         empty = ", ".join(p.split("'", 2)[1] if "'" in p else p for p in e.problems)
@@ -455,6 +458,7 @@ async def submit(ctx, bs, posting_key: str, force: bool = False, raise_window: b
         return {"state": NEEDS_INPUT, "detail": f"Workday asked {len(e.missing)} more question(s)"}
 
     await _show(page, raise_window)                  # you watch it being sent
+    await let_rest(page)                             # in front now: full speed by itself
     posting = dict(row.data)
     sub = submission_dir(ctx.paths.submissions, posting)
     await safe_screenshot(page, sub / "form.png")
@@ -710,7 +714,9 @@ async def type_into_tab(ctx, posting_key: str, entries: list[dict], problems_out
     if not entries or not ctx.has_live_tab(posting_key):
         return False
     page = ctx.open_tabs[posting_key]
-    problems = await apply_plan(ctx, page, entries, form_hints(parse_key(posting_key).ats))
+    from .launch import drawing
+    async with drawing(page):
+        problems = await apply_plan(ctx, page, entries, form_hints(parse_key(posting_key).ats))
     if problems:
         log.info("answers did not all go into the tab for %s (%s); the tab is kept", posting_key, "; ".join(problems))
         if problems_out is not None:
