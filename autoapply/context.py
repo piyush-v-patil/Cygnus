@@ -27,6 +27,7 @@ class Context:
         self.tab_opened: dict = {}           # posting_key -> time.monotonic() when it was filled
         self.user_activity = None            # browser/activity.py: is the user working in one of them?
         self.keep_tabs = False
+        self.desktop = None                  # desktop.Desktop when this is the Windows app
         self.simplify_probe_pending = False
         self.browser_overrides: dict | None = None
         self.simplify_mock = None            # tests: async callable(page) standing in for Simplify

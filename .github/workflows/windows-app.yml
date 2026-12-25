@@ -1,0 +1,59 @@
+# Builds and tests the Windows app. On main, a new version number in autoapply/__init__.py
+# is published as a release: that is what the app's "Update" button installs.
+name: Windows app
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["autoapply/**", "packaging/**", "pyproject.toml", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r packaging/requirements.txt
+      - name: Build
+        run: python packaging/build.py
+      - name: Code popup
+        run: python packaging/smoke_popup.py
+      - name: Install, set up, update and uninstall
+        run: |
+          python packaging/build.py --test-update 99.0.0
+          python packaging/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app
+          path: |
+            dist/CygnusSetup.exe
+            dist/release
+            dist/smoke
+          if-no-files-found: ignore
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app
+          path: out
+      - name: Publish, if this version is not out yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(python3 -c "import re;print(re.search(r'\"(.+)\"', open('autoapply/__init__.py').read().split('__version__')[1])[1])")
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is already released"; exit 0; fi
+          gh release create "v$v" out/CygnusSetup.exe out/release/* --target "$GITHUB_SHA" --title "Cygnus $v" --generate-notes

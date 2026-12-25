@@ -19,9 +19,10 @@ def _ps_quote(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-def install_script(times: list[str], python: str, profile_dir: str | None, hours: int,
+def install_script(times: list[str], python: str | None, profile_dir: str | None, hours: int,
                    limit: int | None = None) -> str:
-    args = "-m autoapply run"
+    python, before = program() if python is None else (python, "-m autoapply ")
+    args = before + "run"
     if limit:
         args += f" --limit {int(limit)}"
     if profile_dir:
@@ -37,6 +38,14 @@ def install_script(times: list[str], python: str, profile_dir: str | None, hours
         "-Settings $settings -Principal $principal -Force | Out-Null",
         f"Write-Output 'Registered {TASK_NAME}'",
     ])
+
+
+def program() -> tuple[str, str]:
+    """What the task starts: (program, arguments before `run`). The installed app's launcher
+    always starts the version in use, also after an update."""
+    from .updates import install_root
+    root = install_root()
+    return (str(root / "Cygnus.exe"), "") if root is not None else (sys.executable, "-m autoapply ")
 
 
 def remove_script() -> str:
@@ -65,7 +74,7 @@ def run_schedule(action: str, ctx: Context) -> tuple[bool, str]:
     if sys.platform != "win32":
         return False, "Task Scheduler is Windows-only; on this computer schedule `autoapply run` with cron or launchd."
     if action == "install":
-        script = install_script(sched.times, sys.executable, str(ctx.paths.root), sched.time_limit_hours, sched.limit)
+        script = install_script(sched.times, None, str(ctx.paths.root), sched.time_limit_hours, sched.limit)
     elif action == "remove":
         script = remove_script()
     else:
@@ -90,7 +99,7 @@ def schedule_command(action: str, ctx: Context, profile_dir: str | None) -> int:
         print("schedule.mode is manual - nothing to install. Set daily or twice_daily in profile.yaml.")
         return 0
     if action == "install":
-        script = install_script(sched.times, sys.executable, profile_dir or str(ctx.paths.root),
+        script = install_script(sched.times, None, profile_dir or str(ctx.paths.root),
                                 sched.time_limit_hours, sched.limit)
     elif action == "remove":
         script = remove_script()

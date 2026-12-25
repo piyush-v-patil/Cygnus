@@ -233,6 +233,7 @@ class MailCfg(_Strict):
     enabled: bool = False
     imap_host: str = "imap.gmail.com"
     wait_s: float = Field(180, ge=10, le=900)
+    show_codes: bool = True              # a popup in the app when a job site emails you a code
 
 
 class LimitsCfg(_Strict):

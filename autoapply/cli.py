@@ -62,8 +62,11 @@ def _pid_alive(pid: int) -> bool:
         import ctypes
         h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if h:
+            # an ended process can still be opened while anyone holds a handle to it
+            code = ctypes.c_ulong()
+            known = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
             ctypes.windll.kernel32.CloseHandle(h)
-            return True
+            return not known or code.value == 259        # STILL_ACTIVE
         return False
     try:
         os.kill(pid, 0)
@@ -105,12 +108,13 @@ def setup_logging(paths: Paths, verbose: bool, kind: str) -> Path:
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     fh.setLevel(logging.DEBUG)
     fh.addFilter(flt)
-    sh = logging.StreamHandler()
-    sh.setFormatter(logging.Formatter("%(message)s"))
-    sh.setLevel(logging.DEBUG if verbose else logging.INFO)
-    sh.addFilter(flt)
     root.addHandler(fh)
-    root.addHandler(sh)
+    if sys.stderr is not None:                     # the Windows app has no terminal
+        sh = logging.StreamHandler()
+        sh.setFormatter(logging.Formatter("%(message)s"))
+        sh.setLevel(logging.DEBUG if verbose else logging.INFO)
+        sh.addFilter(flt)
+        root.addHandler(sh)
     for noisy in ("urllib3", "httpx", "httpcore", "anthropic", "asyncio", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     return logfile

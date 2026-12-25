@@ -32,6 +32,9 @@
 <p class="intro">Every setting with the value in use. <span class="def">default</span> marks a built-in value
 (not in your profile.yaml yet). Only what you change is saved to <code>{{profile_path}}</code>; the previous file is kept
 as a dated backup.</p>
+{% if desk %}<form method="post" action="/app/setup" class="card plain"><input type="hidden" name="csrf" value="{{csrf}}">
+  <div class="sec-head"><h2>Accounts and setup</h2><button>Open setup</button></div>
+  <p class="meta">Resumes, Claude key, work authorization, job sources, email, Workday, Discord and the Simplify sign-in.</p></form>{% endif %}
 <nav class="toc" aria-label="Sections">{% for s in sections %}<a href="#s-{{s.name}}">{{s.title}}</a>{% endfor %}</nav>
 <form method="post" action="/settings" id="settings">
 <input type="hidden" name="csrf" value="{{csrf}}">

@@ -10,6 +10,7 @@ import contextlib
 import contextvars
 import logging
 import secrets
+import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +87,8 @@ class Session:
         self.health_ok = False             # the full health check passed once this session
         self.events: list[str] = []        # recorded without a click here; open pages show them
         self._unrecordable: set[str] = set()
+        from ..codes import CodeWatch
+        self.codes = CodeWatch(ctx)        # codes job sites emailed you, for the popup
 
     @property
     def stop_after(self) -> bool:
@@ -181,13 +184,13 @@ class Session:
 
     @contextlib.asynccontextmanager
     async def watching(self):
-        task = asyncio.create_task(self.watch())
+        tasks = [asyncio.create_task(self.watch()), asyncio.create_task(self.codes.run())]
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI:
@@ -209,6 +212,12 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             if origin and origin.split("://", 1)[-1] not in allowed_hosts:
                 return HTMLResponse("Forbidden origin", status_code=403)
         return await call_next(request)
+
+    desk = ctx.desktop
+    if desk is not None:
+        from ..desktop import add_routes
+        desk.busy = lambda: sess.filling or sess.lock.locked()
+        add_routes(app, desk, sess.csrf)
 
     class Busy(Exception):
         """An action that needs the tool's browser, while a batch is filling there."""
@@ -312,7 +321,9 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "counts": counts, "lane_titles": LANE_TITLES, "spend": led.month_spend(),
             "budget": ctx.profile.llm.monthly_budget_usd, "csrf": sess.csrf, "source_label": SOURCE_LABEL,
             "test_mode": ctx.never_submit, "flash": request.query_params.get("msg"),
-            "mail_on": ctx.profile.mail.enabled,
+            "mail_on": ctx.profile.mail.enabled, "desk": desk.state() if desk is not None else None,
+            "show_codes": ctx.profile.mail.enabled and ctx.profile.mail.show_codes,
+            "screen_popup": not sess.codes.popup.off,
             "filling": sess.filling, "batch_note": sess.batch_note, "batch_size": sess.batch_size,
             "keep_going": sess.keep_going, "auto_armed": sess.auto_armed, "auto_blocked": sess.auto_blocked,
             "auto_status": auto_status(),
@@ -403,6 +414,24 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         recorded from the site's own tab since the page last asked."""
         return JSONResponse({"waiting": [a["id"] for ln in LANES for a in ctx.ledger.applications_in_lane(ln)],
                              "events": sess.events[max(0, since):], "seen": len(sess.events)})
+
+    @app.get("/codes")
+    async def codes(v: int = -1, wait: float = 0):
+        """The emailed codes to show. Held open up to `wait` seconds until they differ from
+        version `v`: a reply arrives at once, while a timer in a covered window may be
+        slowed down to once a minute."""
+        end = asyncio.get_running_loop().time() + min(max(wait, 0), 30)
+        while sess.codes.version == v and asyncio.get_running_loop().time() < end:
+            if getattr(getattr(app.state, "server", None), "should_exit", False):
+                break                                  # Ctrl+C must not wait for this
+            await asyncio.sleep(0.3)
+        return JSONResponse({"v": sess.codes.version, "codes": sess.codes.current()})
+
+    @app.post("/codes/dismiss")
+    async def codes_dismiss(csrf: str = Form(""), id: str = Form("")):
+        check_csrf(csrf)
+        sess.codes.dismiss(id)
+        return JSONResponse({"ok": True})
 
     @app.get("/history", response_class=HTMLResponse)
     async def history(request: Request, q: str = ""):
@@ -869,7 +898,6 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             "WHERE p.state IN ('submitted', 'submitted_manual') AND a.submitted_at >= ?",
             (datetime.now(timezone.utc).strftime("%Y-%m-01"),)).fetchone()[0]
         health = getattr(ctx, "last_health", None)
-        import sys
         return page(request, "status.html", lane="status", run=run, states=states, reasons=reasons,
                     pending=pending, sent_month=sent, health=health, checking=sess.checking,
                     sched=ctx.profile.schedule, windows=sys.platform == "win32")
@@ -1468,8 +1496,9 @@ def finish_session(ctx, sess: Session) -> None:
 
 async def _serve(app, port: int, open_browser: bool) -> None:
     import uvicorn
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio")
-    server = uvicorn.Server(config)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", loop="asyncio",
+                            **({"log_config": None} if sys.stdout is None else {}))      # no terminal: the Windows app
+    server = app.state.server = uvicorn.Server(config)
     url = f"http://127.0.0.1:{port}/"
     print(f"Review queue: {url}  (Ctrl+C to end the session)")
     if open_browser:

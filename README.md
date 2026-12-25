@@ -14,6 +14,18 @@ Everything runs on your PC. The repository contains no personal data. Your resum
 
 ---
 
+## The Windows app
+
+Download **CygnusSetup.exe** from the [latest release](https://github.com/piyush-v-patil/Cygnus/releases/latest) and run it. It needs no administrator rights, no Python and no terminal.
+
+- **First start.** Setup screens ask what `autoapply setup` asks: resume, Claude key, what to apply to, work authorization, Simplify, and (optional) email, Workday and Discord. The browser that fills forms (about 170 MB) downloads meanwhile. If you already use Cygnus from a git folder, the app finds your profile in `~/.autoapply` and skips what is done. Change any of it later under **Settings → Accounts and setup**.
+- **Near the clock.** Cygnus keeps running when you close its window. Its icon near the clock opens it again or quits it.
+- **Updates.** When a new version is out, **Update to …** appears at the top of every page. One click downloads it (usually about 1 MB; more when a library changed), waits for a batch that is filling, and starts Cygnus again. Your applications and settings stay. If a new version does not start, the one before it comes back by itself.
+- **Windows warns about the installer** ("Windows protected your PC") because it is not signed with a paid certificate: **More info → Run anyway**.
+- Terminal commands still work: `%LOCALAPPDATA%\Programs\Cygnus\autoapply.cmd status`. Uninstalling removes the app and its schedule, never your profile folder.
+
+**Publishing a version:** raise `__version__` in `autoapply/__init__.py` and merge to `main`. GitHub builds the app on Windows, installs, updates and uninstalls it as a test, and publishes the release. After changing dependencies in `pyproject.toml`, regenerate `packaging/requirements.txt`: put the dependencies plus `pystray` and `pillow` in a file and run `uv pip compile --python-platform x86_64-pc-windows-msvc --python-version 3.13 --no-annotate --no-header <file> -o packaging/requirements.txt`.
+
 ## Setup (Windows)
 
 You need Python 3.11+, Chrome, Brave or Edge with **Simplify Copilot** installed, an Anthropic API key, and (for write-back) a GitHub fine-grained token for your job-monitor fork with *Contents: read and write*.
@@ -329,7 +341,9 @@ Cygnus can read the few emails a site sends right after it acts: security codes,
 3. Run `autoapply mail login` (or answer yes in `autoapply setup`). It checks the login, saves the address and app password to `secrets.env` (hidden in logs), and sets `mail.enabled: true`.
 
 What it reads:
-- It only looks at mail that arrived after the Submit or the Workday request it is waiting for.
+- **Code popup.** While the app is open, a popup shows every code a job site emails you: the company, the code with a **Copy code** button, and how long ago it came. On Windows it sits in the top right corner of the screen, in front of every window, and never takes the keyboard: click **Copy code** and paste into the form you are in. It is also on every page of the app. It appears within about 10 seconds of the email and stays until you dismiss it or it is 30 minutes old. It covers codes you asked for yourself, not only those after **Approve**. Turn it off with `mail.show_codes: false` (Settings → Mailbox).
+- For the popup, only the sender, subject and date of new mail are read. An email is opened only when those suggest a code, and shown only when it is about a job application, so codes from your bank or a shop are left out. Codes are never logged or saved.
+- When it waits for a code or link itself, it only looks at mail that arrived after the Submit or the Workday request it is waiting for.
 - It only uses a code next to "code" wording, or a link on that company's own Workday address.
 - Nothing is marked read, moved or deleted.
 - Codes and links are never logged.

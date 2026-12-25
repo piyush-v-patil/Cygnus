@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cygnus-autoapply"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Cygnus (AutoApply): local, human-approved job applications with Simplify + Claude"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,8 +32,11 @@ cygnus = "autoapply.cli:main"
 [tool.setuptools.packages.find]
 include = ["autoapply*"]
 
+[tool.setuptools.dynamic]
+version = {attr = "autoapply.__version__"}
+
 [tool.setuptools.package-data]
-autoapply = ["llm/prompts/*.md", "review/templates/*.html", "browser/*.js"]
+autoapply = ["llm/prompts/*.md", "review/templates/*.html", "browser/*.js", "popup.cs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
