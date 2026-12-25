@@ -1,5 +1,12 @@
 {% extends "base.html" %}{% block body %}
 {% if away %}<div class="flash away">☀ {{away}}</div>{% endif %}
+{% if off_sites %}<div class="flash offer"><span><b>{{off_sites.n}} more job{{'s' if off_sites.n != 1}}</b> that match your filters are on sites Cygnus can fill now ({{off_sites.names}}).</span>
+  <form class="inline" method="post" action="/sites-offer"><input type="hidden" name="csrf" value="{{csrf}}"><button class="primary" name="yes" value="1">Turn them on</button> <button class="ghost">No thanks</button></form></div>{% endif %}
+<form class="trylink" method="post" action="/try-link"><input type="hidden" name="csrf" value="{{csrf}}">
+  <label for="trylink">Try this link</label>
+  <input id="trylink" type="text" name="url" inputmode="url" required maxlength="2000" autocomplete="off" placeholder="Paste a job or application link">
+  {% if roles %}<select name="role" aria-label="Resume to use"><option value="">Default resume</option>{% for r in roles %}<option value="{{r}}">{{r}} resume</option>{% endfor %}</select>{% endif %}
+  <button>Fill it</button></form>
 {% set total = counts.ready + counts.needs_input + counts.stuck %}
 <div class="toolbar">
   <div class="chips" role="group" aria-label="Show">

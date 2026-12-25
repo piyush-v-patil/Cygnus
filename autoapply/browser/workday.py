@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..ats import form_hints, parse_key
 from ..ledger import NEEDS_INPUT, READY
-from ..normalize import normalize_question, slug
+from ..normalize import key_slug, normalize_question
 from .fields import FillError, enumerate_fields, fill_field, safe_evaluate, safe_screenshot
 
 log = logging.getLogger(__name__)
@@ -878,7 +878,7 @@ async def fill_application(ctx, page, posting_key, resume_name, resume_path, res
         log.warning("    no resume upload found on %s's Workday pages; %s was not attached", company_of(posting_key),
                     resume_name)
         resume_name = None
-    shot = await safe_screenshot(page, ctx.paths.screenshots / f"{slug(posting_key, 80)}.png")
+    shot = await safe_screenshot(page, ctx.paths.screenshots / f"{key_slug(posting_key)}.png")
     corrected = [p.label for p in plan if getattr(p, "note", None)]
     return FillOutcome(lane=NEEDS_INPUT if missing else READY, plan=[p.to_dict() for p in plan],
                        missing=missing, stuck_reason=None, screenshot=shot, resume_file=resume_name,

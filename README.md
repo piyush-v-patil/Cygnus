@@ -217,6 +217,23 @@ Three things are not written back:
 - The submitted count after each review session.
 - One alert when a health check fails.
 
+### Other application sites, and "Try this link"
+
+Besides Greenhouse, Ashby, Lever and Workday, Cygnus has one general form filler for the rest. It is new, and was built on stand-in pages, so expect some real sites to need a hand.
+
+| | Sites |
+|---|---|
+| Company-wide systems | Oracle, iCIMS, SuccessFactors, Taleo, Avature, UKG, ADP, Dayforce, Eightfold (Netflix and others) |
+| Mostly one page | SmartRecruiters, Workable, JazzHR, Rippling, Jobvite, Pinpoint, BambooHR, Paylocity, Breezy, Teamtailor, Recruitee, Comeet, Gem |
+| A company's own page | Greenhouse forms embedded in a careers site (`?gh_jid=`); these go with the Greenhouse setting |
+
+- **Switching them on.** They start switched off. When jobs that match your filters are waiting on them, the queue page says how many and offers **Turn them on**. **Settings** has them one by one (`filters.ats_allowed`).
+- **Try this link.** Paste any job or application link on the queue page and pick a resume. It skips your filters and the fit score, because you chose it, but it still waits for **Approve**. This works on sites that are not in the list too: Cygnus fills what it can and tells you what is left. LinkedIn, Indeed, Glassdoor and ZipRecruiter links are refused.
+- **What fills the form.** Simplify where it knows the site. After that your saved answers, and your name, email, phone and address as they stand in forms filled earlier (*Your earlier forms* on the card). Then your visa answers, your work preferences and Claude. A detail no earlier form had is asked for, not guessed.
+- **Sign-ins and CAPTCHAs are yours.** Cygnus takes a "continue as guest" button if there is one. Otherwise the card goes to *Stuck* with its tab open: sign in there, then click **Keep filling**, and it goes on from the page you left.
+- **Emailed codes.** Oracle confirms your email address with a code before its form opens. With [mail access](#mail-codes-and-workday-emails) Cygnus reads it; without, type it on the card.
+- **Nothing is sent early.** Any button that says submit, send, finish or apply inside a form is only clicked after you approve. Some sites (iCIMS, Taleo) call the button on every page *Submit*: after your approval Cygnus fills the page that follows and asks you to approve again.
+
 ### Workday
 
 Workday sites (Capital One, NVIDIA, Salesforce and many more) need an account on each company's site. Use the same email and password everywhere. Cygnus signs in with them, and creates an account where you have none: if your login is refused at a company, it creates the account there with your email and password, waits `workday.after_create_wait_s` (5 s), and signs in. Creating an account ticks that company's account agreement box for you. If Workday wants the email address verified first, or the form shows a CAPTCHA, the card says so. Set `workday.create_accounts: false` to create accounts yourself instead.
@@ -413,7 +430,8 @@ autoapply/
   ledger.py         SQLite ledger + posting state machine (posting_key is the primary key)
   pipeline.py       sync → prefilter → enrich → blockers → score → fill selection
   sources/          jobmonitor (raw jobs.json + h1b.json + companies.yaml), csv_links
-  ats/              detect.py (ATS + posting_key), greenhouse/lever/ashby API clients + form hints
+  ats/              detect.py (ATS + posting_key), greenhouse/lever/ashby API clients + form hints,
+                    sites.py (every other site: links, addresses, selectors), pages.py (their job pages)
   filters.py        rule prefilter (US-location logic ported from job-monitor)
   h1b.py            three-state H-1B lookup
   blockers.py       citizenship / clearance / sponsorship regexes (confident vs ambiguous)

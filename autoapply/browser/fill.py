@@ -16,13 +16,13 @@ import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..ats import application_url, form_hints, parse_key
+from ..ats import application_url, form_hints, is_walk, parse_key
 from ..config import Profile
 from ..ledger import CLOSED, ERROR, FILLING, NEEDS_INPUT, READY, SCORED, STUCK
 from ..llm import BudgetExceeded, LLMError, LLMUnavailable
 from ..llm.answer import answer_fields
 from ..llm.cover_letter import render_pdf, write_cover_letter
-from ..normalize import normalize_question, slug
+from ..normalize import key_slug, normalize_question
 from ..questions import standing_value
 from .activity import UserActivity
 from .fields import Field, FillError, combobox_options, safe_screenshot, enumerate_fields, fill_field
@@ -414,6 +414,13 @@ async def _upload_registered(page, f: Field, filename: str, hints: dict) -> bool
     return False
 
 
+def walker(hints: dict):
+    """The module that goes through this site's pages (workday.py, or anysite.py for the sites
+    in ats/sites.py); None for a site whose form is one page this module fills itself."""
+    from . import anysite, workday
+    return workday if hints.get("workday") else anysite if hints.get("walk") else None
+
+
 async def fill_one(ctx, bs, posting_key: str, check_consistency: bool = False,
                    track: dict | None = None) -> FillOutcome:
     """Fill the form for one scored posting. Leaves the page open in the outcome."""
@@ -434,8 +441,8 @@ async def fill_one(ctx, bs, posting_key: str, check_consistency: bool = False,
     page = await bs.new_page()
     track["page"] = page
     try:
-        if hints.get("workday"):
-            from .workday import fill_application
+        if hints.get("workday") or hints.get("walk"):
+            fill_application = walker(hints).fill_application
             return await fill_application(ctx, page, posting_key, resume_name, resume_path, resume_text,
                                           desc, posting, check_consistency, track)
         return await _fill_on_page(ctx, page, posting_key, ref, hints, resume_name, resume_path,
@@ -486,7 +493,7 @@ async def _fill_on_page(ctx, page, posting_key, ref, hints, resume_name, resume_
     step("checking the filled form")
     await final_check(page, hints, plan, missing)
 
-    shot = ctx.paths.screenshots / f"{slug(posting_key, 80)}.png"
+    shot = ctx.paths.screenshots / f"{key_slug(posting_key)}.png"
     shot = await safe_screenshot(page, shot)
     lane = NEEDS_INPUT if missing else READY
     return FillOutcome(lane=lane, plan=[p.to_dict() for p in plan], missing=missing, stuck_reason=None,
@@ -500,7 +507,7 @@ async def final_check(page, hints: dict, plan: list, missing: list) -> None:
     by_key = {f.key: f for f in final}
     for p in list(plan):
         f = by_key.get(p.key)
-        if p.source in ("answer_bank", "work_prefs", "claude", "profile", "user") and f is not None and f.empty:
+        if p.source in ("answer_bank", "work_prefs", "claude", "profile", "user", "contact") and f is not None and f.empty:
             plan.remove(p)
             if f.required:
                 m = _missing(f, "the form did not keep the answer")
@@ -613,7 +620,7 @@ async def _try_fill(page, f: Field, value, missing: list) -> bool:
 
 async def _cover_letter_file(ctx, page, f: Field, resume_text, posting, desc, generated) -> PlanEntry:
     text = await asyncio.to_thread(write_cover_letter, ctx.llm, ctx.profile, resume_text, posting, desc)
-    out = ctx.paths.generated / f"{slug(posting['posting_key'], 80)}-cover-letter.pdf"
+    out = ctx.paths.generated / f"{key_slug(posting['posting_key'])}-cover-letter.pdf"
     render_pdf(text, out)
     (out.with_suffix(".txt")).write_text(text, encoding="utf-8")
     generated.append(str(out))
@@ -664,9 +671,9 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
     from ..pipeline import fail
     led = ctx.ledger
     user = await watch_user(ctx)
-    # newest first, as selected; Workday last: each one holds the browser's front for its
+    # newest first, as selected; Workday and the like last: each one holds the browser's front for its
     # whole walk, so single-page forms go first instead of waiting behind it
-    pending = [k for k in keys if not k.startswith("workday:")] + [k for k in keys if k.startswith("workday:")]
+    pending = [k for k in keys if not is_walk(k)] + [k for k in keys if is_walk(k)]
     busy: set[str] = set()                    # companies with a form in flight
     busy_keys: set[str] = set()               # the postings in flight
     state = {"stop": None, "probe_done": not getattr(ctx, "simplify_probe_pending", False)}
@@ -696,7 +703,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             led.set_state(key, FILLING)
         page = None
         track: dict = {}
-        limit = (ctx.profile.browser.workday_form_timeout_s if key.startswith("workday:")
+        limit = (ctx.profile.browser.workday_form_timeout_s if is_walk(key)
                  else ctx.profile.browser.form_timeout_s)
         try:
             # §15.8 asks for the check after the first autofill; it is free, so every
@@ -762,7 +769,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             fail(ctx, key, "fill", f"{type(e).__name__}: {e}", stats)
         finally:
             if hasattr(stats, "form_times"):          # how long this application took, whatever came of it
-                stats.form_times.append(("workday" if key.startswith("workday:") else "other",
+                stats.form_times.append(("workday" if is_walk(key) else "other",
                                          time.monotonic() - started, f"{row.get('company')} - {row.get('title')}"))
             # with `run --review`, a filled (or stuck) form stays open so approval can submit
             # it as it stands; past keep_tabs_max it closes and approval refills it instead
@@ -784,9 +791,9 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
             # one in-flight form per company (§8.1); asyncio is single-threaded,
             # so nothing can slip in between this check and busy.add()
             # one company at a time, and one Workday application at a time (it needs the front)
-            wd_busy = not parallel(ctx) and any(b.startswith("workday:") for b in busy_keys)
+            wd_busy = not parallel(ctx) and any(is_walk(b) for b in busy_keys)
             key = next((k for k in pending if company(k) not in busy
-                        and not (wd_busy and k.startswith("workday:"))), None)
+                        and not (wd_busy and is_walk(k))), None)
             if key is None:
                 if not pending:
                     return
@@ -838,7 +845,7 @@ async def fill_many(ctx, keys: list[str], stats, session=None) -> None:
 async def _shot(ctx, page, key: str) -> str | None:
     if page is None:
         return None
-    return await safe_screenshot(page, ctx.paths.screenshots / f"{slug(key, 80)}.png")
+    return await safe_screenshot(page, ctx.paths.screenshots / f"{key_slug(key)}.png")
 
 
 def _mark_simplify_good(ctx):

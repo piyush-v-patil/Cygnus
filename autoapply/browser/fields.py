@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
@@ -34,6 +34,8 @@ class Field:
     max_length: int | None = None
     accept: str = ""
     filled_by_simplify: bool = False
+    autocomplete: str = ""        # the HTML autocomplete attribute ("given-name"), when read by anysite.py
+    root: object = field(default=None, repr=False, compare=False)   # the frame it is in (anysite.py)
     section: str = ""             # a repeatable entry ("Work Experience 2"): its answers are never banked
 
     @property
@@ -72,7 +74,7 @@ class Field:
         return any(h in lab for h in EEO_HINTS)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {k: v for k, v in self.__dict__.items() if k != "root"}
 
 
 NAVIGATED = ("Execution context was destroyed", "navigation", "Target closed", "frame was detached")
@@ -116,6 +118,9 @@ async def safe_screenshot(page, path) -> str | None:
 
 
 async def enumerate_fields(page, hints: dict | None = None) -> list[Field]:
+    if (hints or {}).get("walk"):
+        from .anysite import read_fields
+        return await read_fields(page, hints)
     if (hints or {}).get("workday"):
         raw = await safe_evaluate(page, WORKDAY_JS)
     else:
@@ -147,6 +152,9 @@ async def combobox_options(page, f: Field, limit: int = 200) -> list[str]:
     if f.key.startswith("wd:"):
         from .workday_widgets import select_options
         return await select_options(page, f.key, limit)
+    if f.root is not None:
+        from .anysite import dropdown_options
+        return await dropdown_options(page, f, limit)
     loc = page.locator(_sel(f.key)).first
     try:
         await loc.click(timeout=5000)
@@ -173,6 +181,9 @@ async def fill_field(page, f: Field, value: str | list[str], files_dir: Path | N
             raise
         except Exception as e:  # noqa: BLE001 - Playwright raises many types; all mean "did not take"
             raise FillError(f"{f.label!r}: {type(e).__name__}: {str(e).splitlines()[0][:200]}") from e
+    if f.root is not None:
+        from .anysite import fill_any
+        return await fill_any(page, f, value)
     sel = _sel(f.key)
     loc = page.locator(sel)
     if await loc.count() == 0:

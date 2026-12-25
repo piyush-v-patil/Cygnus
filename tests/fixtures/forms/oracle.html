@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>Backend Engineer - Acme</title>
+<!-- A stand-in for an Oracle Recruiting application: job page, email address, emailed PIN,
+     three sections in one document (only one displayed), confirmation. -->
+<style>.apply-flow-section{display:none}.on{display:block}.cx-select__list{display:none}.open{display:block}
+input,button{min-height:20px}#ck{position:fixed;bottom:0;left:0;right:0;height:120px;background:#eee;z-index:9}</style>
+<div id="onetrust-banner"><div id="ck">We use cookies <button>Accept All</button><button id="rej">Decline</button></div></div>
+<header><input type="search" placeholder="Search jobs"><a href="#">Sign In</a></header>
+<div id="job"><h1>Backend Engineer</h1><p id="d"></p><button class="apply-now-button">Apply Now</button>
+  <form id="alerts"><label for="al">Get job alerts</label><input id="al" type="email"><button type="button">Submit</button></form></div>
+<div id="flow" hidden>
+  <h1 id="h">Email</h1>
+  <div class="apply-flow-section" data-t="Email address"><div class="input-row"><label for="primary-email-0">Email Address <span class="required">*</span></label><input id="primary-email-0" required></div>
+    <div class="input-row"><label class="apply-flow-input-checkbox"><input type="checkbox" id="legal-disclaimer-checkbox" required> I agree with the terms and conditions</label></div></div>
+  <div class="apply-flow-section" data-t="Confirm Your Identity"><p>We sent a 6-digit code to your email.</p>
+    <input id="pin-code-1" maxlength="1"><input id="pin-code-2" maxlength="1"><input id="pin-code-3" maxlength="1"><input id="pin-code-4" maxlength="1"><input id="pin-code-5" maxlength="1"><input id="pin-code-6" maxlength="1">
+    <button id="verify">Verify</button><p id="pinerr" role="alert"></p></div>
+  <div class="apply-flow-section" data-t="Contact Information">
+    <div class="input-row"><label for="lastName-1">Last Name <span class="required">*</span></label><input id="lastName-1" name="lastName" required></div>
+    <div class="input-row"><label for="firstName-2">First Name <span class="required">*</span></label><input id="firstName-2" name="firstName" required></div>
+    <div class="input-row"><label for="country-3">Country <span class="required">*</span></label>
+      <div class="cx-select"><input id="country-3" role="combobox" aria-haspopup="grid" required autocomplete="off"><div class="cx-select__list" role="grid"><div role="row"><div role="gridcell" class="cx-select__list-item">United Kingdom</div></div><div role="row"><div role="gridcell" class="cx-select__list-item">United States</div></div></div></div></div>
+    <div class="file-form-element"><h3>Resume <span class="required">*</span></h3><label for="attachment-upload-9">Upload Resume</label><input type="file" id="attachment-upload-9"><span id="fn"></span></div></div>
+  <div class="apply-flow-section" data-t="Job Application Questions">
+    <div class="input-row"><ul class="cx-select-pills-container" aria-label="Will you now or in the future require sponsorship for employment visa status? Required"><li><button type="button" class="cx-select-pill-section" aria-pressed="false">Yes</button></li><li><button type="button" class="cx-select-pill-section" aria-pressed="false">No</button></li></ul></div>
+    <div class="input-row"><label for="q-why">Why do you want to work here? <span class="required">*</span></label><textarea id="q-why" required></textarea></div>
+    <div class="input-row" id="moreq" hidden><label for="q-shift">What is your favourite shift? <span class="required">*</span></label><input id="q-shift" required></div></div>
+  <div class="apply-flow-section" data-t="Review and Submit"><p>Check what you entered.</p></div>
+  <footer class="apply-flow-pagination"><button type="button" id="next" aria-label="Next"><span class="button__label">Next</span></button>
+    <button type="submit" id="send" aria-label="Submit" hidden><span class="button__label">Submit</span></button></footer></div>
+<div id="done" hidden><h1>Thank you for your job application.</h1></div>
+<script>
+const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)],P=new URLSearchParams(location.search);
+$('#d').textContent='Build Python backend services at Acme. '.repeat(20); $('#rej').onclick=()=>$('#onetrust-banner').remove();
+let at=0; const secs=$$('.apply-flow-section'); window.log=[]; window.sent=false;
+if(!P.has('review')) secs.pop(); if(P.has('nopin')) secs.splice(1,1);
+const show=i=>{at=i;secs.forEach((s,n)=>s.classList.toggle('on',n===i));$('#h').textContent=secs[i].dataset.t;
+  $('.apply-flow-pagination').hidden=secs[i].dataset.t==='Confirm Your Identity';$('#next').hidden=i===secs.length-1;$('#send').hidden=i!==secs.length-1;};
+$('.apply-now-button').onclick=()=>setTimeout(()=>{$('#job').hidden=true;$('#flow').hidden=false;show(0)},300);
+const bad=()=>[...secs[at].querySelectorAll('[required]')].filter(e=>!e.closest('[hidden]')&&(e.type==='checkbox'?!e.checked:!e.value));
+$('#next').onclick=()=>{ $$('.err').forEach(e=>e.remove()); const b=bad(); log.push('next '+secs[at].dataset.t);
+  if(b.length){b.forEach(e=>{e.setAttribute('aria-invalid','true');const s=document.createElement('span');s.className='err input-row__validation';s.setAttribute('role','alert');s.textContent='This field is required';e.closest('.input-row').append(s)});return}
+  setTimeout(()=>show(at+1),400)};
+$('#verify').onclick=()=>{const v=$$('[id^=pin-code]').map(e=>e.value).join(''); if(v==='482913')show(at+1); else $('#pinerr').textContent='Wrong code'};
+$$('.cx-select input').forEach(i=>{const l=i.nextElementSibling;const f=()=>{l.classList.add('open');[...l.querySelectorAll('[role=gridcell]')].forEach(o=>o.style.display=o.textContent.toLowerCase().includes(i.value.toLowerCase())?'':'none')};
+  i.onclick=f;i.oninput=f;i.onkeydown=e=>{if(e.key==='Escape')l.classList.remove('open')};l.onclick=e=>{if(e.target.role==='gridcell'||e.target.getAttribute('role')==='gridcell'){i.value=e.target.textContent;l.classList.remove('open')}}});
+$$('.cx-select-pills-container button').forEach(b=>b.onclick=()=>{b.closest('ul').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));if(P.has('extra'))$('#moreq').hidden=false});
+$('#attachment-upload-9').onchange=e=>{$('#fn').textContent=e.target.files[0].name};
+$('#send').onclick=()=>{ if(bad().length)return; window.sent=true; log.push('sent'); setTimeout(()=>{$('#flow').hidden=true;$('#done').hidden=false},300)};
+</script>

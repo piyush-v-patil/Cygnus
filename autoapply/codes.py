@@ -31,9 +31,12 @@ RETRY_S = 60.0                        # after the mailbox could not be reached
 
 JOB_SITES = re.compile(r"(^|[.@])(greenhouse\.io|greenhouse-mail\.io|ashbyhq\.com|lever\.co|myworkday(jobs|site)?\.com"
                        r"|icims\.com|smartrecruiters\.com|jobvite\.com|workable(mail)?\.com|rippling\.com|bamboohr\.com"
-                       r"|taleo\.net|successfactors\.(com|eu)|eightfold\.ai|avature\.net|simplify\.jobs)$", re.I)
+                       r"|taleo\.net|successfactors\.(com|eu)|eightfold\.ai|avature\.net|simplify\.jobs|oracle(cloud)?\.com"
+                       r"|applytojob\.com|jazz(hr)?\.com|pinpointhq\.com|breezy\.hr|teamtailor(-mail)?\.com|recruitee\.com"
+                       r"|comeet\.(co|com)|gem\.com|ultipro\.com|ukg\.com|paylocity\.com|dayforce(hcm)?\.com)$", re.I)
 SITE_NAMES = re.compile(r"^(greenhouse|ashby|lever|workday|icims|smartrecruiters|jobvite|workable|rippling|bamboohr"
-                        r"|taleo|successfactors|eightfold|avature)\b", re.I)
+                        r"|taleo|successfactors|eightfold|avature|oracle|jazzhr|pinpoint|breezy|teamtailor|recruitee|comeet"
+                        r"|gem|ukg|paylocity|dayforce)\b", re.I)
 JOB_WORDS = re.compile(r"\b(jobs?|careers?|candidate|applicant|recruiting|your application|applying)\b", re.I)
 CODE_WORDS = re.compile(r"(security|verification|confirmation|one[- ]time|access|log-?in|sign-?in|authentication)\s+"
                         r"(pass)?code|passcode|\bOTP\b|(verify|confirm) your (email|identity|account)", re.I)

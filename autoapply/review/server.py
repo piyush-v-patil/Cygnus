@@ -19,7 +19,8 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from ..ledger import LANES, NEEDS_INPUT, READY, SCORED, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT
+from ..ats import form_hints, is_walk, parse_key
+from ..ledger import FILTERED_OUT, LANES, NEEDS_INPUT, READY, SCORED, STUCK, SUBMITTED, SUBMITTED_MANUAL, WOULD_SUBMIT
 from . import actions
 
 log = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ WATCH_EVERY_S = 1.5       # how often open tabs are checked for a confirmation p
 LANE_TITLES = {READY: "Ready", NEEDS_INPUT: "Needs input", STUCK: "Stuck"}
 SOURCE_LABEL = {"simplify": "Simplify", "answer_bank": "Saved answer", "claude": "Claude", "user": "You",
                 "profile": "Your visa answers", "work_prefs": "Your work preferences",
-                "workday": "Workday account",
+                "workday": "Workday account", "contact": "Your earlier forms", "site": "The site itself",
                 "resume": "Resume", "cover_letter": "Claude (cover letter)"}
 
 
@@ -306,6 +307,9 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return {"app": app_row, "p": p.data if p else {}, "state": p.state if p else "",
                 "paused": until_text(pause, p.get("company")) if pause else None,
                 "live": ctx.has_live_tab(key),
+                # a general form that stopped (sign-in, CAPTCHA, ...) goes on from the page you leave it on
+                "can_go_on": bool(form_hints(parse_key(key).ats).get("walk")) and ctx.has_live_tab(key)
+                and not ctx.ledger.submit_clicked(key),
                 "score": sc, "waited": _ago(app_row.get("updated_at")),
                 "plan": app_row.get("fill_plan") or [],
                 "missing": suggest(app_row.get("missing") or [], p.get("company", "") if p else "",
@@ -363,9 +367,58 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         return f"While you were away (run ended {when}): {n} filled — {counts.get(READY, 0)} ready, " \
                f"{counts.get(NEEDS_INPUT, 0)} need your answers, {counts.get(STUCK, 0)} stuck."
 
+    def off_sites() -> dict | None:
+        """Wanted jobs on sites Cygnus can fill that are switched off in Settings."""
+        from ..ats import NEW_SITES, site_label
+        on = set(ctx.profile.filters.ats_allowed)
+        rows = ctx.ledger.db.execute("SELECT ats, COUNT(*) FROM postings WHERE state=? AND reason='ats_not_allowed' "
+                                     "GROUP BY ats ORDER BY 2 DESC", (FILTERED_OUT,)).fetchall()
+        rows = [(a, n) for a, n in rows if a in NEW_SITES and a not in on]
+        n = sum(n for _, n in rows)
+        if not n or ctx.state_get("sites_offer_off"):
+            return None
+        return {"n": n, "names": ", ".join(site_label(a) for a, _ in rows[:4]) + (" and others" if len(rows) > 4 else "")}
+
     def queue_page(request: Request, only: str | None):
         only = only if only in LANES else None
-        return page(request, "queue.html", lane="queue", only=only, cards=queue_cards(only), away=away_note())
+        return page(request, "queue.html", lane="queue", only=only, cards=queue_cards(only), away=away_note(),
+                    off_sites=off_sites(), roles=sorted(ctx.profile.resumes.map))
+
+    @app.post("/sites-offer")
+    async def sites_offer(csrf: str = Form(""), yes: str = Form("")):
+        """Turn on every site Cygnus can fill, or stop offering it."""
+        check_csrf(csrf)
+        if not yes:
+            ctx.state_set("sites_offer_off", True)
+            return _back(READY, "Fine. They stay off; Settings, Job sites turns them on one by one.")
+        if sess.filling:
+            return _back(READY, "A batch is filling: turn them on when it is done.")
+        from ..ats import NEW_SITES
+        from ..setup_wizard import update_profile
+        allowed = list(ctx.profile.filters.ats_allowed)
+        backup = update_profile(ctx.paths, {"filters": {"ats_allowed": allowed + [s for s in NEW_SITES if s not in allowed]}})
+        ctx.reload_profile()
+        return _back(READY, f"Turned on. The next batch picks from those jobs too. {backup}")
+
+    @app.post("/try-link")
+    async def try_link(csrf: str = Form(""), url: str = Form(""), role: str = Form("")):
+        """Fill one application you picked by its link (trylink.py)."""
+        check_csrf(csrf)
+        from .. import trylink
+        try:
+            key, url = await asyncio.to_thread(trylink.read_link, ctx, url)
+            det = await asyncio.to_thread(trylink.fetch, key)
+            trylink.take(ctx, key, url, det, role if role in ctx.profile.resumes.map else None)
+        except trylink.LinkError as e:
+            return _back(READY, str(e))
+        row = ctx.ledger.get(key)
+        name = f"{row.get('company')} — {row.get('title')}"
+        if sess.filling:
+            sess.refill_queue += [key] if key not in sess.refill_queue else []
+            return _back(READY, f"{name}: filled as soon as the batch that is running is done.")
+        start_refill([key])
+        return _back(READY, f"Filling {name} in the tool's browser. Its card shows up here when it is done; "
+                            "nothing is sent without your Approve.")
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
@@ -496,8 +549,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                     led = ctx.ledger
                     led.upsert_application(key, missing=e.missing, fill_plan=e.plan, lane=NEEDS_INPUT)
                     if led.get(key).state != NEEDS_INPUT:
-                        led.set_state(key, NEEDS_INPUT, None, "Workday asked more questions")
-                    note = f"Reopened; Workday asks {len(e.missing)} more question(s) - answer them here."
+                        led.set_state(key, NEEDS_INPUT, None, "the site asked more questions")
+                    note = f"Reopened; the site asks {len(e.missing)} more question(s) - answer them here."
                 except AlreadyApplied as e:
                     await record_already_applied(ctx, key, e, getattr(e, "page", None))
                     return f"{e}: recorded as submitted (see History), not filled again."
@@ -520,25 +573,30 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
                 await show_window(tab)               # in front of the review page, not only inside its window
         return note
 
-    async def _workday_on(key: str) -> str:
-        """A Workday application stops on the page with questions; once they are answered
-        the walk goes on from there in the same tab, to Review or to the next questions."""
-        from ..browser import workday
-        from ..browser.fill import AlreadyApplied, Stuck
+    async def _go_on(key: str) -> str:
+        """An application of several pages stops on the page with questions (or a sign-in); once
+        that is done, the walk goes on in the same tab, to the last page or the next questions."""
+        from ..ats import site_label
+        from ..browser.fill import AlreadyApplied, Stuck, walker
         from ..browser.submit import _stuck, record_already_applied
         async with held():
+            _active(key)
+            if not ctx.has_live_tab(key):
+                return "The tab with this form is gone: click Open form."
             page = ctx.open_tabs[key]
+            ref = parse_key(key)
+            site = site_label(ref.ats)
             try:
-                if await workday.resume(ctx, page, key):
-                    return "Workday: went on to the Review page."
+                if await walker(form_hints(ref.ats)).resume(ctx, page, key):
+                    return f"{site}: " + ("went on to the Review page." if ref.ats == "workday" else "filled up to the last page.")
                 n = len((ctx.ledger.application(key) or {}).get("missing") or [])
-                return f"Workday asked {n} more question(s) on a later page; answer them here."
+                return f"{site} asked {n} more question(s) on a later page; answer them here."
             except AlreadyApplied as e:
                 await record_already_applied(ctx, key, e, page)
                 return f"{e}: recorded as submitted (see History)."
             except Stuck as e:
                 _stuck(ctx, key, e, page)
-                return f"Workday stopped: {e}"
+                return f"{site} stopped: {e}"
 
     async def _after_answers(key: str, res: dict, show: bool) -> str:
         """Type new answers into open tabs, optionally show this form; the flash message."""
@@ -577,8 +635,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         others = [k for k in res["ready"] if k != key]
         if others:
             msg += f" {len(others)} other application(s) moved to Ready."
-        if key.startswith("workday:") and ctx.ledger.get(key).state == READY and ctx.has_live_tab(key):
-            msg += " " + await _workday_on(key)
+        if is_walk(key) and ctx.ledger.get(key).state == READY and ctx.has_live_tab(key):
+            msg += " " + await _go_on(key)
         if show:
             msg += " " + await _show(key)
         if ctx.ledger.get(key).state == READY:
@@ -697,6 +755,15 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
         """Bring the tab to the front, or reopen + replay the plan for the user to finish."""
         check_csrf(csrf)
         return _back(lane if lane in LANES else STUCK, await _show(_key(app_id)), app_id)
+
+    @app.post("/app/{app_id}/continue")
+    async def keep_filling(app_id: int, csrf: str = Form(""), lane: str = Form(STUCK)):
+        """You signed in, solved the CAPTCHA or got past the page it stopped on: go on from there."""
+        check_csrf(csrf)
+        key = _key(app_id)
+        if ctx.ledger.submit_clicked(key) or not is_walk(key):
+            return _back(lane if lane in LANES else STUCK, "Submit was already clicked here: check the open tab.", app_id)
+        return _back(lane if lane in LANES else STUCK, await _go_on(key), app_id)
 
     @app.post("/app/{app_id}/code")
     async def code(app_id: int, csrf: str = Form(""), code: str = Form("")):

@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Apply</title>
+<!-- A stand-in for a form made of web components with open shadow roots (SmartRecruiters):
+     two pages, custom radios and dropdowns, a footer with Next / Submit. -->
+<h1>Easy apply to Backend Engineer</h1><div id="p1"></div><div id="p2" hidden></div>
+<oc-button data-test="footer-next"></oc-button><oc-button data-test="footer-submit" hidden></oc-button>
+<h2 data-test="success-page-confirmation" hidden>We have it</h2>
+<script>
+const def=(n,html,after)=>customElements.define(n,class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML=html(this);after&&after(r,this)}});
+def('spl-input',h=>`<div><slot name="label"></slot><input id="${h.id}-inner" aria-label="${h.getAttribute('label')}" ${h.hasAttribute('required')?'aria-required=true':''}></div>`);
+def('spl-dropzone',h=>`<label>Choose a file<input type="file" style="opacity:0;width:1px"></label><p></p>`,r=>r.querySelector('input').onchange=e=>r.querySelector('p').textContent=e.target.files[0].name);
+def('spl-select',h=>`<div role="combobox" tabindex="0" aria-haspopup="listbox" aria-label="${h.getAttribute('label')}" aria-required="true" style="border:1px solid;padding:4px">Select an option</div><ul role="listbox" hidden>${h.getAttribute('opts').split('|').map(o=>`<li role="option">${o}</li>`).join('')}</ul>`,
+  (r)=>{const c=r.querySelector('[role=combobox]'),u=r.querySelector('ul');c.onclick=()=>u.hidden=!u.hidden;c.onkeydown=e=>{if(e.key==='Escape')u.hidden=true};u.onclick=e=>{c.textContent=e.target.textContent;u.hidden=true}});
+def('spl-radio',h=>`<fieldset><legend>${h.getAttribute('label')} *</legend>${['Yes','No'].map(o=>`<div role="radio" tabindex="0" aria-checked="false" style="padding:4px">${o}</div>`).join('')}</fieldset>`,
+  r=>{const o=[...r.querySelectorAll('[role=radio]')];o.forEach(x=>x.onclick=()=>o.forEach(y=>y.setAttribute('aria-checked',y===x)))});
+def('oc-button',h=>`<button type="button">${h.dataset.test==='footer-next'?'Next':'Submit'}</button>`);
+p1.innerHTML='<spl-input id="first-name-input" label="First name" required></spl-input><spl-input id="last-name-input" label="Last name" required></spl-input><spl-input id="email-input" label="Email" required></spl-input><h3>Resume</h3><spl-dropzone data-test="resume-upload"></spl-dropzone>';
+p2.innerHTML='<spl-radio label="Are you legally authorized to work in the United States?"></spl-radio><spl-select label="Favourite language" opts="Python|Go|Rust"></spl-select>';
+const [n,s]=document.querySelectorAll('oc-button'); window.sent=false;
+n.onclick=()=>setTimeout(()=>{p1.hidden=true;p2.hidden=false;n.hidden=true;s.hidden=false},200);
+s.onclick=()=>{window.sent=true;p2.hidden=true;s.hidden=true;document.querySelector('h1').remove();document.querySelector('h2').hidden=false};
+</script>
