@@ -34,8 +34,8 @@ def set_mail_enabled(text: str, on: bool = True) -> str:
 
 def _login(ctx) -> int:
     print("Cygnus can read the emails sites send right after it acts: Greenhouse/Ashby security\n"
-          "codes and Workday verify / password-reset links. It reads only those, only mail that\n"
-          "arrived after it acted, and never marks anything read or deletes it.\n\n"
+          "codes and Workday verify / password-reset links. While the app is open it also shows you\n"
+          "codes job sites email you (mail.show_codes). It never marks anything read or deletes it.\n\n"
           "Gmail: turn on 2-Step Verification, then create an app password at\n"
           "https://myaccount.google.com/apppasswords (name it Cygnus). Paste it below.")
     current = ctx.secrets.get("MAIL_ADDRESS") or ctx.secrets.get("WORKDAY_EMAIL") or ""

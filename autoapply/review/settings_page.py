@@ -155,6 +155,7 @@ HELP: dict[str, str] = {
     "workday.after_create_wait_s": "Seconds to wait after creating an account before signing in.",
     "mail.enabled": "Read security codes and Workday links from your mailbox.",
     "mail.imap_host": "Your mail server (Gmail: imap.gmail.com).",
+    "mail.show_codes": "Show a popup with the company, the code and how long ago when a job site emails you one.",
     "mail.wait_s": "Seconds to wait for an email to arrive.",
 }
 

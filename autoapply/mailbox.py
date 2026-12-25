@@ -98,6 +98,10 @@ def security_code(msg: EmailMessage, company: str = "", length: int | None = Non
         return None
     if company and _norm(company) not in _norm(subject(msg) + " " + body) and not CODE_SENDERS.search(sender(msg)):
         return None
+    return code_token(body, length)
+
+
+def code_token(body: str, length: int | None = None) -> str | None:
     size = f"{{{length}}}" if length else "{4,10}"
     # the token right after the code wording ("... on your application: ABCD1234"), else a line of its own
     for pat in (rf"code[^\n:]{{0,80}}[:\-]\s*([A-Za-z0-9]{size})\b", rf"(?m)^\s*([A-Za-z0-9]{size})\s*$"):

@@ -329,7 +329,9 @@ Cygnus can read the few emails a site sends right after it acts: security codes,
 3. Run `autoapply mail login` (or answer yes in `autoapply setup`). It checks the login, saves the address and app password to `secrets.env` (hidden in logs), and sets `mail.enabled: true`.
 
 What it reads:
-- It only looks at mail that arrived after the Submit or the Workday request it is waiting for.
+- **Code popup.** While the app is open, a popup shows every code a job site emails you: the company, the code with a **Copy code** button, and how long ago it came. It appears within about 10 seconds of the email, on every page of the app, until you dismiss it or it is 30 minutes old. Click **Also show codes on my desktop** on the first one to get a Windows notification too, for when you are in the form itself. It covers codes you asked for yourself, not only those after **Approve**. Turn it off with `mail.show_codes: false` (Settings → Mailbox).
+- For the popup, only the sender, subject and date of new mail are read. An email is opened only when those suggest a code, and shown only when it is about a job application, so codes from your bank or a shop are left out. Codes are never logged or saved.
+- When it waits for a code or link itself, it only looks at mail that arrived after the Submit or the Workday request it is waiting for.
 - It only uses a code next to "code" wording, or a link on that company's own Workday address.
 - Nothing is marked read, moved or deleted.
 - Codes and links are never logged.

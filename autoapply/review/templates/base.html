@@ -242,6 +242,13 @@ nav a .mini{display:inline-flex;gap:3px}
 nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px;line-height:17px;text-align:center;font-weight:600;color:#fff}
 .mini .m-ready{background:var(--st-ready)}.mini .m-needs_input{background:var(--st-ni)}.mini .m-stuck{background:var(--st-stuck)}
 @media (prefers-color-scheme: dark){nav a .mini span{color:#0f1419}}
+#codes{position:fixed;right:18px;bottom:18px;z-index:15;display:flex;flex-direction:column;gap:10px;width:350px;max-width:calc(100vw - 36px)}
+.code-pop{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow-pop)}
+.code-pop .top{display:flex;gap:8px;align-items:baseline}.code-pop .top b{flex:1;min-width:0;overflow-wrap:anywhere}
+.code-pop .ago{color:var(--muted);font-size:12px;white-space:nowrap}
+.code-pop .row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.code-pop code{flex:1;font:600 22px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.08em;user-select:all;overflow-wrap:anywhere}
+.code-pop .desk{margin-top:8px;height:auto;padding:4px 0;font-size:12px}
 #keyhelp{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:20}
 #keyhelp .box{background:var(--card);border-radius:12px;padding:18px 22px;box-shadow:var(--shadow-pop);max-width:420px;width:calc(100% - 32px)}
 #keyhelp table td{border:0;padding:4px 8px}#keyhelp td:first-child{width:auto;white-space:nowrap}
@@ -299,6 +306,7 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
 <main>{% if flash %}<div class="flash">{{flash}}</div>{% endif %}
 <div class="celebrate" id="celebrate" hidden>🎉 Daily goal reached: {{goal}} today. Nice work.</div>
 {% block body %}{% endblock %}</main>
+{% if show_codes %}<div id="codes" role="status" aria-live="polite" aria-label="Codes from your email"></div>{% endif %}
 <script>
 (function(){
   // collapse: cards start folded, except one with questions for you; a card's header toggles it,
@@ -456,6 +464,58 @@ nav a .mini span{min-width:18px;padding:0 5px;border-radius:9px;font-size:11.5px
       f.textContent = s.events.join(' | '); document.querySelector('main').prepend(f);
     }).catch(function(){});                      // the session ended: the page stays as it was
   }, 2000);
+
+  // ---- a job site emailed you a code: company, code, how long ago ----
+  var codesBox = document.getElementById('codes');
+  if (codesBox) (function(){
+    var v = -1, list = [], KEEP = 30 * 60;
+    function age(c){ return Math.max(0, (Date.now() - Date.parse(c.at)) / 1000); }
+    function ago(c){ var s = age(c); return s < 60 ? 'just now' : Math.floor(s / 60) + ' min ago'; }
+    function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+    function dismiss(c){
+      list = list.filter(function(x){ return x.id !== c.id; }); draw();
+      var fd = new FormData(); fd.append('csrf', '{{csrf}}'); fd.append('id', c.id);
+      fetch('/codes/dismiss', {method: 'POST', body: fd}).catch(function(){});
+    }
+    function desktop(c){                          // once per code, also with several pages open
+      try {
+        if (!('Notification' in window) || Notification.permission !== 'granted') return;
+        var told = (localStorage.getItem('cygnus.codes') || '').split(' ');
+        if (told.indexOf(c.id) >= 0) return;
+        localStorage.setItem('cygnus.codes', told.concat(c.id).slice(-20).join(' '));
+        var n = new Notification(c.company + ' code: ' + c.code, {body: 'Emailed ' + ago(c) + '. Click to open Cygnus and copy it.', tag: 'cygnus-code-' + c.id});
+        n.onclick = function(){ window.focus(); n.close(); };
+      } catch (e) {}
+    }
+    function draw(){
+      codesBox.textContent = '';
+      list.forEach(function(c, i){
+        var p = el('div', 'code-pop'), top = el('div', 'top'), row = el('div', 'row');
+        top.append(el('b', '', c.company), el('span', 'ago', ago(c)));
+        var copy = el('button', 'primary', 'Copy code'), x = el('button', 'ghost', '\u2715');
+        copy.type = x.type = 'button'; x.title = 'Dismiss'; x.setAttribute('aria-label', 'Dismiss the code from ' + c.company);
+        copy.onclick = function(){ navigator.clipboard.writeText(c.code).then(function(){ copy.textContent = 'Copied'; }); };
+        x.onclick = function(){ dismiss(c); };
+        row.append(el('code', '', c.code), copy, x); p.append(top, row);
+        if (i === 0 && 'Notification' in window && Notification.permission === 'default') {
+          var d = el('button', 'ghost desk', 'Also show codes on my desktop'); d.type = 'button';
+          d.onclick = function(){ Notification.requestPermission().then(draw); };
+          p.append(d);
+        }
+        codesBox.append(p);
+      });
+    }
+    setInterval(function(){                       // only the ages change: a "Copied" stays
+      if (list.some(function(c){ return age(c) >= KEEP; })) { list = list.filter(function(c){ return age(c) < KEEP; }); draw(); return; }
+      codesBox.querySelectorAll('.ago').forEach(function(a, i){ a.textContent = ago(list[i]); });
+    }, 15000);
+    (function next(){
+      fetch('/codes?wait=25&v=' + v).then(function(r){ if (!r.ok) throw r; return r.json(); }).then(function(s){
+        if (s.v !== v) { v = s.v; list = s.codes; draw(); list.slice().reverse().forEach(desktop); }
+        next();
+      }).catch(function(){ setTimeout(next, 5000); });
+    })();
+  })();
 
   function act(suffix){
     var c = cards[cur]; if (!c) return;
