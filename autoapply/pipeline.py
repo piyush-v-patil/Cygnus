@@ -246,6 +246,9 @@ def _enrich_one(ctx: Context, row, cached, fetched, stats: RunStats, done: list[
             fill = {k: getattr(det, k) for k in ("company", "title", "location")
                     if getattr(det, k) and not row.get(k)}
             led.update_fields(key, **fill)
+    except ats.TryLater as e:
+        log.info("%s: left for a later run (%s)", key, e)          # keeps its state, no failure counted
+        return
     except (ats.FetchError, ValueError, KeyError, TypeError) as e:
         # ValueError: a 200 that is not the JSON promised (a captive portal, an error page)
         fail(ctx, key, "enrich", e if isinstance(e, ats.FetchError) else f"{type(e).__name__}: {e}", stats)

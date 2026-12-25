@@ -184,9 +184,9 @@ def any_page(host: str, path: str, query: str, fragment: str = "") -> tuple[str,
 SITES: dict[str, Site] = {s.name: s for s in (
     Site("oracle", "Oracle", _oracle, _oracle_url,
          apply="button.apply-now-button, a.apply-now-button",
-         next=".apply-flow-pagination button[aria-label='Next'], .apply-flow-pagination button[aria-label='Continue'], "
-              ".apply-flow-pagination button:has-text('Next')",
-         submit=".apply-flow-pagination button[aria-label^='Submit'], .apply-flow-pagination button:has-text('Submit')",
+         next="[class*='apply-flow-pagination'] button[aria-label='Next'], [class*='apply-flow-pagination'] button[aria-label='Continue'], "
+              "[class*='apply-flow-pagination'] button:has-text('Next')",
+         submit="[class*='apply-flow-pagination'] button[aria-label^='Submit'], [class*='apply-flow-pagination'] button:has-text('Submit')",
          error=".input-row__validation, .input-row--invalid [role=alert]", container=".input-row"),
     # ---- one page, no account
     Site("smartrecruiters", "SmartRecruiters",

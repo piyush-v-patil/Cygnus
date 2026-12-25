@@ -14,6 +14,7 @@ the selectors in sites.py only help to find them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections import Counter
@@ -49,7 +50,13 @@ UPLOAD = re.compile(r"^(upload|attach|add|choose|select|browse)\b.{0,24}\b(resum
                     r"|^(upload|attach) ?(resume|cv)?$", re.I)
 NO_COOKIES = re.compile(r"^(reject|decline|refuse|deny)( all)?( (optional|non-?essential|additional))?( cookies)?$"
                         r"|^(accept |allow |use )?(only )?(strictly )?(necessary|essential|required)( cookies)?( only)?$", re.I)
+NOTICE_OK = re.compile(r"^(ok|okay|got it|i understand|understood|continue|close|dismiss)$", re.I)
 ALREADY = re.compile(r"(you(’|'| ha)ve )?already (applied|submitted (an|your) application)|you have applied (to|for) this", re.I)
+# a page that checks for a person before it shows the site (Cloudflare and the like)
+CHECKING = re.compile(r"(performing|completing) (a )?security (verification|check)|verify(ing)? (that )?you are (a )?human"
+                      r"|checking your browser|just a moment|press (&|and) hold|are you a robot", re.I)
+DOWN = re.compile(r"(temporarily|currently) (unavailable|down)|unplanned outage|(scheduled|under|down for) maintenance"
+                  r"|service unavailable|bad gateway|gateway time-?out", re.I)
 CAPTCHA = ("iframe[src*='hcaptcha.com'][src*='challenge'], iframe[title*='challenge' i], "
            "iframe[src*='recaptcha/api2/bframe'], iframe[src*='captcha-delivery.com']")
 
@@ -82,6 +89,7 @@ class Look:
     guest: Button | None = None
     upload: Button | None = None
     cookies: Button | None = None
+    notice: Button | None = None  # the OK of a message that lies over the page
 
     @property
     def final(self) -> bool:
@@ -205,6 +213,7 @@ async def look(page, hints: dict, applied: bool = False) -> Look:
     questions = [f for f in lk.fields if f.visible and f.kind != "file"]
     files = [f for f in lk.fields if f.kind == "file" and f.visible]
     lk.cookies = said(NO_COOKIES, lambda b: b["furniture"])
+    lk.notice = said(NOTICE_OK, lambda b: b["notice"])
     lk.guest = said(GUEST)
     lk.upload = said(UPLOAD, content, among=here)
     lk.next = await _first_visible(lk.root, hints.get("next", "")) or said(
@@ -221,6 +230,8 @@ async def look(page, hints: dict, applied: bool = False) -> Look:
     lk.apply = by_words[0] if by_words else None
 
     # ---- which kind of page
+    if not lk.fields and not lk.apply and CHECKING.search("\n".join(lk.heads)):
+        return lk                                               # often passes by itself: "loading"
     for fr, _ in scans:
         cap = fr.locator(CAPTCHA)
         try:
@@ -232,8 +243,9 @@ async def look(page, hints: dict, applied: bool = False) -> Look:
     form = bool(files) or len(questions) >= 3 or bool(questions and (lk.next or lk.submit))
     if form and lk.apply and not files and len(questions) < 3 and not applied:
         form = False                                            # a job page with a "job alerts" box
-    if applied and questions and not form and lk.apply:         # past the job page, Apply sends it
-        form, lk.submit, lk.apply = True, lk.apply, None
+    in_form = said(APPLY, content, lambda b: b["form"] and not b["link"], among=here) if questions and not form else None
+    if in_form:                                                 # a short form whose Apply button sends it
+        form, lk.submit, lk.apply = True, in_form, None
     success = hints.get("success")
     if success and not files:
         for fr, _ in scans:
@@ -277,7 +289,8 @@ async def wait_look(page, hints: dict, timeout_s: float, applied: bool = False) 
     while True:
         lk = await look(page, hints, applied)
         if lk.cookies is not None:
-            await click(page, lk.cookies)
+            with contextlib.suppress(Exception):          # only in the way; it may be gone by itself
+                await click(page, lk.cookies)
             await asyncio.sleep(0.4)
             lk.cookies = None
         if lk.state != "loading" and last is not None and (last.state, last.mark) == (lk.state, lk.mark):
@@ -302,6 +315,12 @@ SAME_TAB_JS = """el => { const a = el.closest('a'); if (a) a.removeAttribute('ta
 async def click(page, b: Button) -> None:
     """Click it, staying in this tab (many Apply buttons open a new one)."""
     loc = b.locator()
+    try:
+        there = await loc.is_visible()
+    except Exception:  # noqa: BLE001 - the page went away
+        there = False
+    if not there:
+        raise _stuck("site_stuck_on_page", f"the button {b.text!r} went away before it could be clicked")
     try:
         await loc.evaluate(SAME_TAB_JS)
         await loc.click(timeout=6000)
@@ -448,6 +467,7 @@ async def fill_any(page, f: Field, value) -> None:
 
 
 # --------------------------------------------- what you told other forms --
+LINK_TO = r"((please )?(provide|enter|share|leave|add|include|insert) )?((a |the )?(link|url) (to|for) )?(your |the )?"
 CONTACT = {                       # canonical detail -> the whole label of a question that asks for it
     "first name": r"(legal |given )?first name|given name|forename", "last name": r"(legal )?last name|surname|family name",
     "full name": r"(full |your |legal |full legal )?name|first and last name",
@@ -456,7 +476,8 @@ CONTACT = {                       # canonical detail -> the whole label of a que
     "address": r"(street |home |mailing )?address( line)?( 1)?|street", "city": r"city|town|city town",
     "state": r"state|state province|province|state region|region", "zip": r"zip|zip code|postal code|zip postal code|postcode",
     "country": r"country|country region|country of residence", "location": r"(current )?location|location city",
-    "linkedin": r"linked ?in( profile)?( url| link)?", "github": r"git ?hub( profile)?( url| link)?",
+    "linkedin": LINK_TO + r"linked ?in( profile| page)?( url| link)?( if you have one)?",
+    "github": LINK_TO + r"git ?hub( profile| page| account)?( url| link)?( if you have one)?",
     "website": r"(personal )?(website|portfolio)( url| link)?|other website"}
 CONTACT = {k: re.compile(rf"^(your |candidate |applicant )?({v})$") for k, v in CONTACT.items()}
 AUTOFILL = {"given-name": "first name", "family-name": "last name", "name": "full name", "email": "email", "tel": "phone",
@@ -500,9 +521,12 @@ async def fill_known_facts(ctx, page, fields: list[Field], run: "Run") -> None:
     if run.facts is None:
         run.facts = contact_facts(ctx)
     for f in fields:
-        if not f.empty or not f.visible or f.kind == "file" or (normalize_question(f.label), f.kind) in run.known:
-            continue
         name = contact_name(f.label, f.autocomplete) if f.kind in ("text", "select", "combobox") else None
+        # a site may guess where you are from your connection (Workable does): yours goes over it
+        guessed = f.key in run.guessed and name in ("address", "location", "city") and run.facts.get(name)
+        if not (f.empty or guessed) or not f.visible or f.kind == "file" \
+                or (normalize_question(f.label), f.kind) in run.known:
+            continue
         value, source = run.facts.get(name) if name else None, "contact"
         legal = value is None and ctx.profile.visa.confirmed and f.kind in CHOICE_KINDS | {"combobox", "select"} \
             and (SPONSOR.search(f.label) or AUTHORIZED.search(f.label))
@@ -521,6 +545,7 @@ async def fill_known_facts(ctx, page, fields: list[Field], run: "Run") -> None:
             log.debug("%s", e)
             continue
         f.value = value
+        run.plan[:] = [p for p in run.plan if p.key != f.key]
         run.plan.append(PlanEntry(f.key, f.label, f.kind, value, source, f.required, f.options))
 
 
@@ -543,6 +568,7 @@ class Run:
     missing: list = field(default_factory=list)
     generated: list = field(default_factory=list)
     old: list = field(default_factory=list)           # the plan saved before (going on, not starting over)
+    guessed: set = field(default_factory=set)         # fields that had a value when the page opened
     facts: dict | None = None
     no_simplify: bool = False                         # its panel does not come on this site
     since: datetime | None = None                     # when the last button was clicked: a code came after it
@@ -657,6 +683,7 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True) -> Loo
     """Fill the page that is showing. What only you can answer goes to run.missing."""
     from .fill import PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note
     before = {f.key: f.value for f in lk.fields}
+    run.guessed = {f.key for f in lk.fields if f.kind == "text" and not f.empty}
     if simplify:
         run.step(f"{lk.name(1)}: Simplify autofill")
         await _simplify(ctx, page, run)
@@ -761,12 +788,24 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
     from .fill import AlreadyApplied, _missing, stop_if_applied
     label = run.hints["label"]
     timeout = ctx.profile.browser.page_timeout_s
-    pages = clicks = guests = 0
+    pages = clicks = guests = notices = 0
+    job_page: set[str] = set()                    # questions beside the job itself ("get job alerts")
     while pages < MAX_PAGES:
         lk = await wait_look(page, run.hints, timeout, applied=clicks > 0)
+        if lk.notice is not None and notices < 4:               # before Submit only: walk() never follows one
+            notices += 1
+            log.info("    closing the message on the page (%s)", lk.notice.text)
+            await click(page, lk.notice)
+            await asyncio.sleep(1)
+            continue
         if lk.state == "loading":
             from .fill import GONE_TEXT
             text = await _text(page)
+            if CHECKING.search(text[:1500]):
+                raise _stuck("captcha", f"{label} wants to see that you are a person. Do its check in the open tab, "
+                                        "then click Keep filling")
+            if DOWN.search(text[:1500]):
+                raise _stuck("page_load_failed", f"{label} says it is down right now")
             if GONE_TEXT.search(text[:3000]):
                 raise _stuck("posting_gone", f"{label} says the posting is no longer there")
             raise _stuck("form_not_found", f"no form and no Apply button on {page.url[:150]}")
@@ -779,13 +818,15 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
                 raise _stuck("submit_unconfirmed", f"{label} showed a confirmation after {run.track.get('clicked', 'Next')!r}. "
                              "Check the open tab: if it was sent, click I submitted it")
             raise AlreadyApplied(by=label)
-        if lk.state == "job" and (pages or run.old):       # an Apply button after the form may send it
+        shown = {f.key for f in lk.questions}
+        if lk.state == "job" and (pages or run.old or clicks and shown - job_page):   # this Apply may send it
             raise _stuck("finish_by_hand", f"the last button here says {lk.apply.text!r}, which may send the application. "
                          "Check the open tab and click it yourself")
         if lk.state == "job":
             await _remember_job(ctx, page, lk, run)
             clicks += 1
-            if clicks > 3:
+            job_page |= shown
+            if clicks > 4:
                 raise _stuck("form_not_found", f"clicking {lk.apply.text!r} did not open a form; start it by hand in the "
                                                "open tab, then click Keep filling")
             run.step(f"clicking {lk.apply.text!r}")
@@ -795,7 +836,7 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
             for _ in range(20):                         # the form, a choice of ways to apply, or a sign-in
                 await asyncio.sleep(0.5)
                 now = await look(page, run.hints, applied=True)
-                if (now.mark, now.state) != was and now.state != "loading":
+                if now.notice is not None or (now.mark, now.state) != was and now.state != "loading":
                     break
             _other_site(page)
             continue

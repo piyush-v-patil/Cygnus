@@ -22,7 +22,7 @@ SMART = "smartrecruiters:Acme:744000158313717"
 ICIMS = "icims:careers-acme.icims.com:1234"
 WEB = "web:northwind.example:careers/backend"
 CONTACT = {"First Name": "Jane", "Last Name": "Doe", "Email": "jane@example.com", "Phone": "5125550100",
-           "Country": "United States", "State": "Texas"}
+           "Country": "United States", "State": "Texas", "Address": "1 Main St", "GitHub": "https://github.com/janedoe"}
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(not Path(CHROMIUM).exists(), reason="needs Playwright Chromium")]
 
 
@@ -91,9 +91,9 @@ def test_oracle_from_the_job_page_to_submit(actx):
     ctx = actx("oracle.html?nopin&review", bank=[TERMS])
 
     async def sent(ctx, bs, tab):
-        return await tab.evaluate("[window.sent, window.log.length]")
+        return await tab.evaluate("[window.sent, document.querySelector('#hp-1').value]")
     before, res = go(ctx, ORACLE, sent, approve)
-    assert before[0] is False                       # filled to the end, not sent
+    assert before == [False, ""]                    # filled to the end, not sent; the robot trap left alone
     v = values(ctx, ORACLE)
     assert v["Email Address"] == ("jane@example.com", "contact")
     assert v["First Name"][0] == "Jane" and v["Country"][0] == "United States"
@@ -169,10 +169,12 @@ def test_a_page_nobody_wrote_an_entry_for(actx):
 
     async def page(ctx, bs, tab):
         return await tab.evaluate("[window.sent, window.file, document.querySelector('[name=hp]').value, "
-                                  "document.querySelector('footer input').value]")
+                                  "document.querySelector('footer input').value, window.declined]")
     state, res = go(ctx, WEB, page, approve)
-    assert state == [False, "backend.txt", "", ""], ctx.ledger.application(WEB)   # the robot trap and newsletter untouched
+    assert state == [False, "backend.txt", "", "", True], ctx.ledger.application(WEB)   # the robot trap and newsletter untouched
     v = values(ctx, WEB)
+    assert v["Address"] == ("1 Main St", "contact")               # not where the site thinks you are
+    assert v["Please leave your GitHub link if you have one:"][0] == "https://github.com/janedoe"
     assert v["Name"] == ("Jane Doe", "contact") and v["Phone"][0] == "5125550100"
     assert v["How many years of Python experience do you have?"][0] == "3"
     assert v["Notice period"][0] == "None" and v["Will you need visa sponsorship in the future?"][0] == "Yes, I will"
@@ -188,6 +190,31 @@ def test_a_lost_tab_is_filled_again_and_shown_before_it_is_sent(actx):
     first, second = go(ctx, SMART, closed, approve)
     assert first["state"] == READY and "Check it" in first["detail"]
     assert second["state"] == SUBMITTED
+
+
+def test_a_button_keeps_its_number_and_a_hidden_one_is_never_clicked(actx):
+    """Two readings of a changing page must not give one number to two buttons."""
+    from autoapply.browser.fill import Stuck
+    ctx = actx("shadow.html")
+
+    async def run():
+        async with BrowserSession(ctx) as bs:
+            page = await bs.new_page()
+            await page.set_content("<main><button id=a onclick='window.hit=1'>Apply now</button></main>")
+            old = (await anysite.look(page, {})).apply
+            await page.evaluate("a.hidden = true; document.querySelector('main').insertAdjacentHTML('beforeend', "
+                                "'<form><input required aria-label=Name><button type=button onclick=\"window.hit=2\">Next</button></form>')")
+            new = (await anysite.look(page, {})).next
+            with pytest.raises(Stuck):
+                await anysite.click(page, old)
+            assert await page.evaluate("window.hit") is None
+            await anysite.click(page, new)
+            assert await page.evaluate("window.hit") == 2
+            # a short form that ends in "Apply": that button sends it, so it is Submit, not the way in
+            await page.set_content("<h1>Engineer</h1><form><input required aria-label=Email><button type=button>Apply</button></form>")
+            lk = await anysite.look(page, {})
+            assert lk.final and lk.submit.text == "Apply" and lk.apply is None
+    asyncio.run(run())
 
 
 def test_answers_from_the_card_go_into_the_open_form(actx):

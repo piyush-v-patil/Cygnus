@@ -219,7 +219,7 @@ Three things are not written back:
 
 ### Other application sites, and "Try this link"
 
-Besides Greenhouse, Ashby, Lever and Workday, Cygnus has one general form filler for the rest. It is new, and was built on stand-in pages, so expect some real sites to need a hand.
+Besides Greenhouse, Ashby, Lever and Workday, Cygnus has one general form filler for the rest. It is new. Reading a job and its form was checked on live Workable and Oracle pages (Oracle up to its email step); the other sites were only tried on stand-in pages, and nothing has been sent through any of them yet. Expect some real sites to need a hand.
 
 | | Sites |
 |---|---|

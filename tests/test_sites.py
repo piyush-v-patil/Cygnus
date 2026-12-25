@@ -4,11 +4,12 @@ import json
 import pytest
 
 from autoapply.ats import FetchError, application_url, detect, form_hints, parse_key, posting_key, twin_id
-from autoapply.ats.pages import read_page
+from autoapply.ats import pages
+from autoapply.ats.pages import PageClient, read_page
 from autoapply.browser import anysite as A
 from autoapply.config import Profile
 from autoapply.ledger import DISCOVERED, FILTERED_OUT
-from autoapply.pipeline import RunStats, sync
+from autoapply.pipeline import RunStats, enrich, sync
 from autoapply.sources.base import Posting
 
 U = "3f1b2c4d-1111-2222-3333-444455556666"
@@ -118,3 +119,22 @@ def test_options_are_never_guessed():
     assert A.best_option("Yes", ["Yes, I am authorized", "No, I am not"]) == 0
     assert A.best_option("Yes", ["Yes, always", "Yes, sometimes", "No"]) is None
     assert A.best_option("No", ["Not sure", "None"]) is None
+
+
+def test_a_site_that_asks_to_slow_down_does_not_cost_the_job(make_ctx, monkeypatch):
+    """Workable answers 429 for hours; three of those must not skip the posting."""
+    monkeypatch.setattr(pages, "SLOW_DOWN", {})
+    asked = []
+
+    class Http:
+        def get(self, url, **kw):
+            asked.append(url)
+            return type("R", (), {"status_code": 429, "text": "Too many requests", "json": lambda s: {}})()
+    ctx = make_ctx()
+    for n in (1, 2):
+        ctx.ledger.upsert_discovered(f"workable:acme:012345678{n}", {"company": f"C{n}", "title": "E", "ats": "workable"})
+    for _ in range(4):
+        enrich(ctx, RunStats(), None, clients={"workable": PageClient(Http())})
+    row = ctx.ledger.get("workable:acme:0123456781")
+    assert row.state == DISCOVERED and not row.get("error_count")
+    assert len(asked) <= 2                                   # and the site is left alone meanwhile

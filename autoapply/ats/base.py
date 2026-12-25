@@ -22,6 +22,11 @@ class FetchError(Exception):
     """Transient: try again next run."""
 
 
+class TryLater(FetchError):
+    """The site asked to slow down (HTTP 429): says nothing about the job, so it does not
+    count as one of its failures."""
+
+
 class AtsClient:
     name = "base"
     # CSS for one question block, its label, and how required is marked. Used by

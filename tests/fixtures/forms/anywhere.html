@@ -3,6 +3,7 @@
 <style>.trap{position:absolute;left:-5000px}.pick{position:relative}.menu{display:none}.menu.open{display:block}</style>
 <header><nav><a href="#">Jobs</a><input name="q" placeholder="Search"></nav></header>
 <main id="m"></main>
+<div class="x9f" id="ck"><p>This website uses cookies to improve your experience.</p><button>Accept all</button><button onclick="window.declined=true;document.querySelector('#ck').remove()">Decline all</button></div>
 <footer><form><input type="email" placeholder="Your email for our newsletter"><button type="button">Subscribe</button></form></footer>
 <script>
 const main=document.querySelector('#m'); window.sent=false;
@@ -12,6 +13,8 @@ if(location.hash.includes('/apply')){ main.innerHTML=`<h1>Your application</h1><
  <div class="row"><span class="lbl">Name</span><sup>*</sup><input name="n" required></div>
  <div class="row"><label>E-mail address*<input type="email" name="e"></label></div>
  <div class="row"><p class="question-text">Phone</p><input type="tel" name="p" autocomplete="tel"></div>
+ <div class="row"><label for="ad">Address</label><input id="ad" value="Council Bluffs, United States"></div>
+ <div class="row"><label for="gh">Please leave your GitHub link if you have one:</label><input id="gh"></div>
  <div class="trap"><label>Leave this empty<input name="hp" required></label></div>
  <div class="row"><div>How many years of Python experience do you have? *</div><input type="number" name="y" required></div>
  <div class="row pick"><div class="q-label">Notice period *</div><button type="button" aria-haspopup="listbox" id="np">Select...</button><ul class="menu" role="listbox"><li role="option">None</li><li role="option">1 month</li></ul></div>

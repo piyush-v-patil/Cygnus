@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from urllib.parse import urlsplit
 
 from ..normalize import html_to_text
-from .base import AtsClient, FetchError, JobDetails
+from .base import AtsClient, FetchError, JobDetails, TryLater
 from .detect import AtsRef, application_url
 
 ENOUGH = 200            # characters of text that can be a description
@@ -25,8 +27,22 @@ DESCRIPTION_KEYS = ("description", "jobDescription", "job_description", "Descrip
                     "requisitionDescription", "descriptionHtml", "content")
 
 
+SLOW_DOWN: dict[str, float] = {}         # host -> when it may be asked again (after its HTTP 429)
+SLOW_DOWN_S = 1800
+
+
 class PageClient(AtsClient):
     name = "page"
+
+    def _get(self, url: str, **kw):
+        host = urlsplit(url).hostname or ""
+        if SLOW_DOWN.get(host, 0) > time.monotonic():
+            raise TryLater(f"{host} asked to slow down")
+        r = super()._get(url, **kw)
+        if r.status_code == 429:
+            SLOW_DOWN[host] = time.monotonic() + SLOW_DOWN_S
+            raise TryLater(f"{host} asked to slow down")
+        return r
 
     def _json(self, url: str, **kw):
         """(status, body); body None when it is not JSON."""

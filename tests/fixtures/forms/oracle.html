@@ -7,9 +7,11 @@ input,button{min-height:20px}#ck{position:fixed;bottom:0;left:0;right:0;height:1
 <header><input type="search" placeholder="Search jobs"><a href="#">Sign In</a></header>
 <div id="job"><h1>Backend Engineer</h1><p id="d"></p><button class="apply-now-button">Apply Now</button>
   <form id="alerts"><label for="al">Get job alerts</label><input id="al" type="email"><button type="button">Submit</button></form></div>
+<dialog id="ce-application-guidance"><h2>Before you apply</h2><p>You will not be able to edit after submission.</p><footer><button type="button">OK</button></footer></dialog>
 <div id="flow" hidden>
   <h1 id="h">Email</h1>
   <div class="apply-flow-section" data-t="Email address"><div class="input-row"><label for="primary-email-0">Email Address <span class="required">*</span></label><input id="primary-email-0" required></div>
+    <div class="input-row"><label for="hp-1">honeypot</label><input id="hp-1" name="honeypot"></div>
     <div class="input-row"><label class="apply-flow-input-checkbox"><input type="checkbox" id="legal-disclaimer-checkbox" required> I agree with the terms and conditions</label></div></div>
   <div class="apply-flow-section" data-t="Confirm Your Identity"><p>We sent a 6-digit code to your email.</p>
     <input id="pin-code-1" maxlength="1"><input id="pin-code-2" maxlength="1"><input id="pin-code-3" maxlength="1"><input id="pin-code-4" maxlength="1"><input id="pin-code-5" maxlength="1"><input id="pin-code-6" maxlength="1">
@@ -25,8 +27,8 @@ input,button{min-height:20px}#ck{position:fixed;bottom:0;left:0;right:0;height:1
     <div class="input-row"><label for="q-why">Why do you want to work here? <span class="required">*</span></label><textarea id="q-why" required></textarea></div>
     <div class="input-row" id="moreq" hidden><label for="q-shift">What is your favourite shift? <span class="required">*</span></label><input id="q-shift" required></div></div>
   <div class="apply-flow-section" data-t="Review and Submit"><p>Check what you entered.</p></div>
-  <footer class="apply-flow-pagination"><button type="button" id="next" aria-label="Next"><span class="button__label">Next</span></button>
-    <button type="submit" id="send" aria-label="Submit" hidden><span class="button__label">Submit</span></button></footer></div>
+  <main><form onsubmit="return false"><footer class="flow-buttons"><button type="button" id="next" aria-label="Next"><span class="button__label">Next</span></button>
+    <button type="submit" id="send" aria-label="Submit" hidden><span class="button__label">Submit</span></button></footer></form></main></div>
 <div id="done" hidden><h1>Thank you for your job application.</h1></div>
 <script>
 const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)],P=new URLSearchParams(location.search);
@@ -34,8 +36,9 @@ $('#d').textContent='Build Python backend services at Acme. '.repeat(20); $('#re
 let at=0; const secs=$$('.apply-flow-section'); window.log=[]; window.sent=false;
 if(!P.has('review')) secs.pop(); if(P.has('nopin')) secs.splice(1,1);
 const show=i=>{at=i;secs.forEach((s,n)=>s.classList.toggle('on',n===i));$('#h').textContent=secs[i].dataset.t;
-  $('.apply-flow-pagination').hidden=secs[i].dataset.t==='Confirm Your Identity';$('#next').hidden=i===secs.length-1;$('#send').hidden=i!==secs.length-1;};
-$('.apply-now-button').onclick=()=>setTimeout(()=>{$('#job').hidden=true;$('#flow').hidden=false;show(0)},300);
+  $('.flow-buttons').hidden=secs[i].dataset.t==='Confirm Your Identity';$('#next').hidden=i===secs.length-1;$('#send').hidden=i!==secs.length-1;};
+$('.apply-now-button').onclick=()=>$('#ce-application-guidance').show();
+$('#ce-application-guidance button').onclick=()=>{$('#ce-application-guidance').close();setTimeout(()=>{$('#job').hidden=true;$('#flow').hidden=false;show(0)},300)};
 const bad=()=>[...secs[at].querySelectorAll('[required]')].filter(e=>!e.closest('[hidden]')&&(e.type==='checkbox'?!e.checked:!e.value));
 $('#next').onclick=()=>{ $$('.err').forEach(e=>e.remove()); const b=bad(); log.push('next '+secs[at].dataset.t);
   if(b.length){b.forEach(e=>{e.setAttribute('aria-invalid','true');const s=document.createElement('span');s.className='err input-row__validation';s.setAttribute('role','alert');s.textContent='This field is required';e.closest('.input-row').append(s)});return}

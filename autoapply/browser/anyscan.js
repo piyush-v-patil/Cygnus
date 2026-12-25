@@ -23,6 +23,8 @@
     }
   };
   walk(document);
+  // keys of an earlier reading: a question that went away must not answer for a new one
+  for (const el of all) if (el.hasAttribute("data-aa-key")) { el.removeAttribute("data-aa-key"); el.removeAttribute("data-aa-opt"); }
   const up = (el) => el.assignedSlot || el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
   const near = (el, sel) => { for (let e = el; e; e = up(e)) if (e.matches(sel)) return e; return null; };
   const holds = (box, el) => { for (let e = el; e; e = up(e)) if (e === box) return true; return false; };
@@ -123,14 +125,20 @@
   // ---- keys: the same field gets the same key on a fresh page
   const used = new Map((arg.taken || []).map((k) => [k, 1]));
   const keyFor = (el, label, prefix = "") => {
-    const stable = el.id && !/^(react-select|:r|radix-|headlessui|mui-|ember\d|input-?\d+$|oj-|ui-id|«|_r_)|[0-9a-f]{8}-[0-9a-f]{4}-|\d{6,}/i.test(el.id);
+    const stable = el.id && !/^(react-select|:r|radix-|headlessui|mui-|ember\d|input-?\d+$|oj-|ui-id|«|_r_)|[0-9a-f]{8}-[0-9a-f]{4}-|\d{6,}/i.test(el.id) &&
+      !/[_-](?=[a-z]*[A-Z0-9])(?=[A-Z0-9]*[a-z])(?=\w*\d)[A-Za-z0-9]{12,}$/.test(el.id);             // ..._VUNrCinLtehQsQJ8
     const base = prefix + (stable ? `id:${el.id}` : el.name ? `name:${el.name}` : `label:${label.toLowerCase().slice(0, 80)}`);
     const n = (used.get(base) || 0) + 1;
     used.set(base, n);
     return n === 1 ? base : `${base}#${n}`;
   };
 
-  const inPageFurniture = (el) => !!near(el, "header, nav, footer, [role=search], [role=navigation], [role=contentinfo], [id*=onetrust i], [class*=cookie i], [id*=cookie i]");
+  const inPageFurniture = (el) => {
+    if (near(el, "nav, [role=search], [role=navigation], [role=contentinfo], [id*=onetrust i], [class*=cookie i], [id*=cookie i]")) return true;
+    // the page's own header and footer; a form's footer holds its Next button (Oracle)
+    const f = near(el, "header, footer");
+    return !!f && !near(up(f), "form, main, [role=main], dialog, [role=dialog], [role=form]");
+  };
   const isSearch = (el) => el.type === "search" || el.getAttribute("role") === "searchbox" ||
     /^(q|query|search|keywords?)$/i.test(el.name || "") || /^search\b/i.test(el.placeholder || el.getAttribute("aria-label") || "");
   const EMPTY_CHOICE = /^(\W*|(please )?(select|choose|pick)\b.*|--.*|none selected|no selection)$/i;
@@ -166,6 +174,7 @@
     if (["hidden", "submit", "button", "reset", "image"].includes(type)) continue;
     if (type === "password") { if (visible(el)) passwords++; continue; }
     if (type !== "file" && (isSearch(el) || inPageFurniture(el))) continue;
+    if (/honey-?_?pot/i.test(`${el.name} ${el.id} ${el.className}`)) continue;                      // a trap for robots
     if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
 
     const box = type === "checkbox" || role === "checkbox" || role === "switch";
@@ -219,7 +228,9 @@
       if (el.querySelector("input:not([type=hidden])")) continue;                 // the input inside counts
       if (tag === "BUTTON" && !near(el, "form, [role=form], fieldset, [class*=question i], [class*=field i]")) continue;
     }
-    const label = labelOf(el);
+    let label = labelOf(el);
+    if (/^honey ?pot\b/i.test(label)) continue;
+    if (kind === "file") label = norm(label.replace(/\b(choose|select|browse|upload)( a)?( files?)?( or drag.*)?$/i, "")) || label;
     const key = keyFor(el, label);
     el.setAttribute("data-aa-key", key);
     const f = { key, label, kind, input_type: tag === "INPUT" ? type : tag === "BUTTON" || (kind === "combobox" && tag !== "INPUT") ? "button" : "",
@@ -290,17 +301,38 @@
     if (t && t.length < 300 && !x.matches("label, input, select, textarea") && !x.querySelector(CONTROL) && !pageErrors.includes(t)) pageErrors.push(t);
   }
 
+  // a notice over the page with nothing to fill in or agree to: "Before you apply ... [OK]"
+  const inNotice = (el) => {
+    const d = near(el, "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]");
+    return !!d && visible(d) && !all.some((x) => x.matches(CONTROL) && holds(d, x) && visible(x));
+  };
+  const aboutCookies = (el) => {
+    for (let e = up(el), n = 0; e && n < 6 && e !== document.body; e = up(e), n++) {
+      const t = e.innerText || "";
+      if (t.length > 2500) return false;
+      if (/\bcookies?\b/i.test(t)) return true;
+    }
+    return false;
+  };
+
   // ---- buttons, in page order
   const buttons = [];
+  const numbered = new Set();
   for (const el of all) {
     if (!el.matches("button, [role=button], a[href], a[class*=btn i], a[class*=button i], input[type=submit], input[type=button]")) continue;
     if (el.hasAttribute("data-aa-key") || !visible(el)) continue;
     const text = norm(el.innerText || el.value || (el.shadowRoot ? textOf(el) : "")) || norm(el.getAttribute("aria-label") || el.title);
     if (!text || text.length > 60) continue;
     const link = el.tagName === "A" && !/btn|button/i.test(el.className || "") && el.getAttribute("role") !== "button";
-    const n = buttons.length;
-    el.setAttribute("data-aa-btn", String(n));
-    buttons.push({ n, text, link, furniture: inPageFurniture(el), href: el.tagName === "A" ? el.getAttribute("href") || "" : "",
+    // a button keeps its number for as long as the page lives, and no number is used twice:
+    // a click decided on one reading can never land on another button after the next one
+    let n = el.getAttribute("data-aa-btn");
+    if (!n || numbered.has(n)) { n = String(window.__aaButtons = (window.__aaButtons || 0) + 1); el.setAttribute("data-aa-btn", n); }
+    numbered.add(n);
+    const box = near(el, "form, [role=form], dialog, [role=dialog]");
+    const cookies = /^(reject|decline|refuse|deny|only|accept|allow|use|strictly|necessary|essential|required)\b/i.test(text) && aboutCookies(el);
+    buttons.push({ n, text, link, furniture: cookies || inPageFurniture(el), notice: !cookies && inNotice(el),
+      form: !!box && all.some((x) => x.matches(CONTROL) && holds(box, x) && visible(x)), href: el.tagName === "A" ? el.getAttribute("href") || "" : "",
       off: !!el.disabled || el.getAttribute("aria-disabled") === "true" });
   }
   const heads = all.filter((e) => e.matches("h1, h2, h3, [role=heading], [role=status], [role=alert], [class*=confirmation i], [class*=success i]") && visible(e))
