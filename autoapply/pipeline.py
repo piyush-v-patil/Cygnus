@@ -38,6 +38,15 @@ class RunStats(Counter):
         super().__init__(*a, **kw)
         self.timing: dict[str, float] = {}                       # stage -> seconds
         self.form_times: list[tuple[str, float, str]] = []       # (board, seconds, "Company - Title")
+        self.feed: Feed | None = None                            # forms fill while scoring goes on
+
+    def add(self, other: "RunStats") -> None:
+        """Take in what the filling counted (it counts by itself while scoring goes on)."""
+        for k, v in other.items():
+            self[k] = v if isinstance(v, str) else self[k] + v
+        for k, v in other.timing.items():
+            self.timing[k] = self.timing.get(k, 0.0) + v
+        self.form_times += other.form_times
 
     def skipped(self, reason: str):
         self["skipped"] += 1
@@ -345,6 +354,7 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
 
     Claude calls run `llm.parallel_calls` at a time, a new one as soon as one is back; saving
     and deciding stay in order on this thread, so the outcome is the same as one call at a time.
+    With `stats.feed`, each posting goes on to be filled as soon as that is certain (Feed.offer).
     """
     led, profile = ctx.ledger, ctx.profile
     rows = (led.postings_in([ENRICHED]) + [r for r in led.postings_in([ERROR]) if _retry_stage(r) == "score"]
@@ -356,10 +366,15 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
     width = profile.llm.parallel_calls
     waiting: deque[tuple] = deque()   # (row, resume hash, stored score or None, its call), in order
     stop = threading.Event()          # the budget or Claude itself: no further call starts
+    feed = stats.feed
+    undecided = {r.posting_key: r for r in rows}
+
+    def ended() -> bool:
+        return stop.is_set() or (feed is not None and feed.cancelled)
 
     def ask(*args):
         """In a worker thread. None = not asked: scoring stopped before its turn."""
-        if stop.is_set():
+        if ended():
             return None
         try:
             return score_posting(ctx.llm, profile, *args)
@@ -371,6 +386,14 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
         """Save and decide the first one waiting, once its answer is there."""
         row, rhash, s, call = waiting.popleft()
         key = row.posting_key
+        try:
+            settle(row, key, rhash, s, call)
+        finally:
+            undecided.pop(key, None)
+        if feed is not None and not ended() and "stopped" not in stats:
+            feed.offer(undecided.values())
+
+    def settle(row, key, rhash, s, call) -> None:
         if call is not None:
             try:
                 s = call.result()
@@ -393,21 +416,31 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
         if led.get(key).state == SCORED:
             passed.append(key)
 
+    todo = []
+    for row in rows:
+        key = row.posting_key
+        if not_targeted(ctx, row):
+            stats["not_targeted"] += 1
+            undecided.pop(key)
+            continue
+        resume = ctx.resumes.file_for(row.get("role"))
+        rhash = ctx.resumes.hash(resume)
+        s = None if rescore else led.score(key, SCORE_VERSION, rhash)
+        if s is None:
+            if limit is not None and calls >= limit:
+                undecided.pop(key)
+                continue
+            calls += 1
+        todo.append((row, resume, rhash, s))
+    # the ones decided from their stored score first: they are free, and hold up nothing after them
+    todo.sort(key=lambda t: t[3] is None)
+
     with ThreadPoolExecutor(width) as pool:
         try:
-            for row in rows:
+            for row, resume, rhash, s in todo:
                 key = row.posting_key
-                if not_targeted(ctx, row):
-                    stats["not_targeted"] += 1
-                    continue
-                resume = ctx.resumes.file_for(row.get("role"))
-                rhash = ctx.resumes.hash(resume)
-                s = None if rescore else led.score(key, SCORE_VERSION, rhash)
                 call = None
                 if s is None:
-                    if limit is not None and calls >= limit:
-                        continue
-                    calls += 1
                     desc = (led.details(key) or {}).get("description_text") or ""
                     hints = [h.evidence for h in blockers.scan(
                         desc, profile.visa.skip_us_person_roles, needs_sponsorship(ctx)) if not h.confident]
@@ -416,7 +449,7 @@ def score(ctx: Context, stats: RunStats, limit: int | None = None, rescore: bool
                 # a slow answer at the head holds up the deciding, not the calls behind it
                 while waiting and (waiting[0][3] is None or waiting[0][3].done() or len(waiting) >= width * 4):
                     finish_first()
-                if stop.is_set():
+                if ended():
                     break
             while waiting:
                 finish_first()
@@ -474,9 +507,9 @@ def look_further(ctx: Context, stats: RunStats, limit: int) -> None:
     postings were scored in this run (Claude calls)."""
     most = ctx.profile.limits.look_further * limit
     for _ in range(LOOK_ROUNDS_MAX):
-        if "stopped" in stats or most <= limit:
+        if "stopped" in stats or most <= limit or (stats.feed is not None and stats.feed.cancelled):
             return
-        have = len(fill_candidates(ctx, limit))
+        have = len(stats.feed.candidates(limit) if stats.feed is not None else fill_candidates(ctx, limit))
         if have >= limit:
             return
         if stats["scored"] >= most:
@@ -494,26 +527,37 @@ def look_further(ctx: Context, stats: RunStats, limit: int) -> None:
         stats["looked_further"] += 1
 
 
-def fill_candidates(ctx: Context, limit: int | None, stats: RunStats | None = None) -> list[str]:
+def fill_candidates(ctx: Context, limit: int | None, stats: RunStats | None = None,
+                    started: dict | None = None) -> list[str]:
     """What this run fills, newest first: scored postings that are targeted, selected and not
     paused, at most `limits.per_company_per_run` per company (its best-fit ones; the rest
-    wait for later runs), and never more than a company's `limits.company_max` allows."""
+    wait for later runs), and never more than a company's `limits.company_max` allows.
+
+    `started`: postings of this run already being filled (key -> its row before). They keep
+    their place, wherever they are by now, so the answer is the one a run that scores
+    everything first would get."""
     led = ctx.ledger
     lim = ctx.profile.limits
     active_pauses = pauses(ctx)
+    started = started or {}
     rows = led.postings_in([SCORED]) + [r for r in led.postings_in([ERROR]) if _retry_stage(r) == "fill"]
+    if started:
+        rows = sorted([*started.values(), *(r for r in rows if r.posting_key not in started)], key=_fill_order)
     cap = ctx.profile.filters.per_company_cap
     taken: Counter = Counter()
     if cap:
-        for r in led.db.execute("SELECT p.company, COUNT(*) FROM applications a JOIN postings p "
-                                "USING(posting_key) GROUP BY p.company"):
-            taken[r[0]] = r[1]
+        taken.update(r[1] for r in led.db.execute("SELECT a.posting_key, p.company FROM applications a "
+                                                  "JOIN postings p USING(posting_key)") if r[0] not in started)
     used: Counter = Counter()       # toward company_max: sent in the window, and already in flight
     if lim.company_max:
         used.update({k: len(v) for k, v in sent_in_window(ctx).items()})
-        used.update(norm(r.get("company") or "") for r in led.postings_in([FILLING, READY, NEEDS_INPUT, STUCK]))
+        used.update(norm(r.get("company") or "") for r in led.postings_in([FILLING, READY, NEEDS_INPUT, STUCK])
+                    if r.posting_key not in started)
     eligible = []
     for r in rows:
+        if r.posting_key in started:
+            eligible.append(r)
+            continue
         if not_targeted(ctx, r):
             continue                     # filters narrowed since it was scored: not filled now
         if not selected(ctx, r.get("company")):
@@ -534,7 +578,8 @@ def fill_candidates(ctx: Context, limit: int | None, stats: RunStats | None = No
     keep = set(range(len(eligible)))
     if lim.per_company_per_run:
         keep, per = set(), Counter()
-        for i, r in sorted(enumerate(eligible), key=lambda ir: (-led.score(ir[1].posting_key)["score"], ir[0])):
+        for i, r in sorted(enumerate(eligible), key=lambda ir: (
+                ir[1].posting_key not in started, -(led.score(ir[1].posting_key) or {"score": 0})["score"], ir[0])):
             k = norm(r.get("company") or "")
             if per[k] < lim.per_company_per_run:
                 per[k] += 1
@@ -549,16 +594,154 @@ def fill_candidates(ctx: Context, limit: int | None, stats: RunStats | None = No
         if limit is not None and len(out) >= limit:
             break
         k = norm(r.get("company") or "")
-        if lim.company_max and used[k] + picked[k] >= lim.company_max:
+        going = r.posting_key in started
+        if not going and lim.company_max and used[k] + picked[k] >= lim.company_max:
             if stats is not None:
                 stats["company_limit"] += 1
             continue                     # would take it past limits.company_max: waits for the window
-        if cap and taken[r.get("company")] >= cap:
+        if not going and cap and taken[r.get("company")] >= cap:
             continue
         taken[r.get("company")] += 1
         picked[k] += 1
         out.append(r.posting_key)
     return out
+
+
+def _posted(r) -> str:
+    return r.get("posted_at") or r.get("first_seen") or r.get("created_at") or ""
+
+
+def _fill_order(r) -> tuple:
+    """Newest first, retries last, as Ledger.postings_in and fill_candidates list them."""
+    return (r.state == ERROR, [-ord(c) for c in _posted(r)] + [1], r.posting_key)
+
+
+class Feed:
+    """The postings one run fills, handed over while others are still being scored.
+
+    The run scores in one thread and fills in another. A posting is handed over as soon as
+    nothing still being scored can change that it is filled, so the run fills what it would
+    have filled with all the scoring done first. Going through it (`for key in feed`) waits
+    for the next one, until the last is known."""
+
+    def __init__(self, ctx: Context, limit: int | None):
+        self.ctx, self.limit = ctx, limit
+        self.started: dict = {}                # key -> its row when it was handed over
+        self.cancelled = False                 # the run is ending (Ctrl+C): no more scoring
+        self.closed = False                    # nothing more will come
+        self._new: deque[str] = deque()
+        self._more = threading.Condition()
+        self._looked = 0.0
+
+    # ---- the scoring side
+    def candidates(self, limit: int | None, stats: RunStats | None = None) -> list[str]:
+        return fill_candidates(self.ctx, limit, stats, started=self.started)
+
+    def offer(self, undecided=()) -> None:
+        """Hand over what is certain while `undecided` rows are still being scored: no posting of
+        the same company among them (a better fit takes the company's place), and enough room
+        under the run's number even if all of them pass."""
+        undecided = list(undecided)
+        if undecided and time.monotonic() - self._looked < 0.3:
+            return
+        self._looked = time.monotonic()
+        if not undecided:
+            return self._hand_over(self.candidates(self.limit))
+        led = self.ctx.ledger
+        open_companies = {norm(r.get("company") or "") for r in undecided}
+        keys = self.candidates(None)
+        rows = {k: self.started.get(k) or led.get(k) for k in keys}
+        if self.limit is not None:
+            first = sorted([*(_fill_order(r) for r in rows.values()),
+                            *((False, *_fill_order(r)[1:]) for r in undecided)])[:self.limit]
+            keys = [k for k in keys if _fill_order(rows[k]) in first]
+        self._hand_over([k for k in keys if norm(rows[k].get("company") or "") not in open_companies])
+
+    def _hand_over(self, keys: list[str]) -> None:
+        with self._more:
+            for k in keys:
+                if k not in self.started:
+                    self.started[k] = self.ctx.ledger.get(k)
+                    self._new.append(k)
+            self._more.notify_all()
+
+    def finish(self, stats: RunStats) -> None:
+        """Everything is scored: hand over the rest."""
+        self._hand_over(self.candidates(self.limit, stats))
+
+    def close(self) -> None:
+        with self._more:
+            self.closed = True
+            self._more.notify_all()
+
+    # ---- the filling side
+    def take(self) -> list[str]:
+        """What came since the last time, without waiting."""
+        with self._more:
+            new = list(self._new)
+            self._new.clear()
+            return new
+
+    @property
+    def over(self) -> bool:
+        with self._more:
+            return self.closed and not self._new
+
+    def wait(self) -> bool:
+        """Until there is one to fill (True), or none will come."""
+        with self._more:
+            while not self._new and not self.closed:
+                self._more.wait(0.5)           # in steps, so that Ctrl+C gets through on Windows
+            return bool(self._new)
+
+    def __iter__(self):
+        while self.wait():
+            with self._more:
+                key = self._new.popleft()
+            yield key
+
+
+def score_and_fill(ctx: Context, limit: int | None, stats: RunStats, fill_runner) -> None:
+    """Score, and fill the first forms while the rest is still being scored. Scoring runs in a
+    thread of its own; the browser stays with this one."""
+    feed = stats.feed = Feed(ctx, limit)
+    failed: list[BaseException] = []
+
+    def scoring() -> None:
+        try:
+            with stats.timed("scoring"):
+                score(ctx, stats, limit)
+            if limit:
+                look_further(ctx, stats, limit)
+            if "stopped" not in stats and not feed.cancelled:
+                feed.finish(stats)
+        except BaseException as e:  # noqa: BLE001 - raised again below, in the run's own thread
+            failed.append(e)
+        finally:
+            feed.close()
+
+    counted = RunStats()
+    thread = threading.Thread(target=scoring, name="scoring", daemon=True)
+    thread.start()
+    try:
+        if feed.wait():
+            if fill_runner is None:
+                from .browser.fill import run_fill
+                fill_runner = run_fill
+            with counted.timed("filling"):
+                fill_runner(ctx, feed, counted)
+    except Exception:
+        raise                                  # the scoring already paid for is still saved
+    except BaseException:
+        feed.cancelled = True                  # Ctrl+C: calls under way finish, no new one starts
+        raise
+    finally:
+        while thread.is_alive():
+            thread.join(0.5)
+        stats.feed = None
+        stats.add(counted)
+    if failed:
+        raise failed[0]
 
 
 # -------------------------------------------------------------------- run --
@@ -580,18 +763,11 @@ def run(ctx: Context, limit: int | None = None, no_fill: bool = False, fill_runn
             release_low_fit(ctx, stats)
         with stats.timed("fetch"):
             enrich(ctx, stats, limit)
-        with stats.timed("scoring"):
-            score(ctx, stats, limit)
-        if limit and not no_fill:
-            look_further(ctx, stats, limit)
-        if not no_fill and "stopped" not in stats:
-            keys = fill_candidates(ctx, limit, stats)
-            if keys:
-                if fill_runner is None:
-                    from .browser.fill import run_fill
-                    fill_runner = run_fill
-                with stats.timed("filling"):
-                    fill_runner(ctx, keys, stats)
+        if no_fill:
+            with stats.timed("scoring"):
+                score(ctx, stats, limit)
+        else:
+            score_and_fill(ctx, limit, stats, fill_runner)
     except Exception as e:  # noqa: BLE001 - recorded on the run, then re-raised
         error = f"{type(e).__name__}: {e}"
         raise

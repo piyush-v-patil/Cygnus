@@ -333,7 +333,8 @@ def test_simplifys_already_applied_card_records_it_as_submitted(bctx, transport)
     app = led.application(GH)
     assert app["submitted_at"] == "2026-10-14T12:00:00Z"
     assert (Path(app["submission_dir"]) / "already_applied.png").exists()
-    assert transport.calls == []                       # nothing answered, nothing filled after Simplify
+    # asked once, while Simplify was still filling and the card not there yet; nothing after it, nothing typed
+    assert len(transport.calls) == 1 and not app["fill_plan"]
     assert stats["already_applied"] == 1 and stats.get("stuck", 0) == 0
     change = led.pending_writebacks(bctx.profile.sources[0].label)[-1]["change"]
     assert change["status"] == "applied" and change["applied_on"] == "2026-10-14"

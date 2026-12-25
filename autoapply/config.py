@@ -135,7 +135,7 @@ class ResumesCfg(_Strict):
 
 
 class BrowserCfg(_Strict):
-    parallel_tabs: int = Field(3, ge=1, le=8)
+    parallel_tabs: int = Field(5, ge=1, le=8)
     # Simplify fills every open form at once (the tool's copy of the extension does not pause
     # in background tabs); off = one form at a time, in front, as before
     parallel_fill: bool = True

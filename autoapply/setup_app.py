@@ -117,7 +117,7 @@ class Setup:
                 "resumes": {**mine, "default": mine.get("default") if mine.get("default") in files else files[0]}}
         if not old:
             data |= {"fit": {"cutoff": 65, "order": "newest_first"},
-                     "browser": {"parallel_tabs": 3, "headless": False, "simplify_consent": "essentials"},
+                     "browser": {"parallel_tabs": 5, "headless": False, "simplify_consent": "essentials"},
                      "schedule": {"mode": "manual", "times": ["08:00"]},
                      "notifications": {"discord": bool(have.get("DISCORD_WEBHOOK_URL"))},
                      "mail": {"enabled": bool(have.get("MAIL_APP_PASSWORD"))}}

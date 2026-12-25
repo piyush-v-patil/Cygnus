@@ -106,6 +106,8 @@ class Session:
             return "Stopping…"
         p = getattr(self.ctx, "fill_progress", None)
         if p and p.get("total"):
+            if p.get("more"):                      # still scoring: how many there will be is not known yet
+                return f"Filling {max(1, min(p['done'], p['total']))}…"
             return f"{min(p['done'], p['total'])} of {p['total']} {'filled again' if self.refilling else 'filled'}"
         return "Starting…" if self.refilling else "Finding jobs…"
 

@@ -383,10 +383,17 @@ Cygnus waits for Simplify's own "finished" status. If Simplify doesn't report on
 
 ### Speed
 
-Two settings decide how much happens at once. Neither changes what goes into a form. `autoapply setup speed` asks for both.
+Cygnus overlaps the slow parts of a run. None of this changes what goes into a form:
+
+- **Forms fill while other jobs are still being scored.** A job starts as soon as nothing still being scored can take its place (a better fit at the same company, or a newer job when you asked for a number). In a run with a number, a job found in a later round of looking further doesn't replace one that has already started.
+- **Claude answers while Simplify fills.** The open questions are read when the form opens and go to Claude at once. An early answer is used only if Simplify left the field blank and the question and its options are still the same. Otherwise Claude is asked again, which costs a second request for that form. If the form is given up on meanwhile (Simplify's "already applied" card came late, say), that one request was for nothing.
+
+The scoring and filling times in the `Time:` line therefore overlap and can add up to more than the total.
+
+Two settings decide how much happens at once. `autoapply setup speed` asks for both.
 
 - **Scoring and fetching.** Job pages are fetched 6 at a time, and Claude scores `llm.parallel_calls` postings at a time (default 4; 1 = one at a time), starting the next as soon as one is back. The results and decisions are the same as one at a time.
-- **Forms open at once** (`browser.parallel_tabs`, default 3). The tool uses one browser window, and Simplify fills every open form at the same time (see above). With **Fill all at once** off, Simplify fills one form at a time in front while Claude works on the others, and one Workday application runs at a time. Keep the window open; moving it, covering it or minimising it is fine. An old `browser.windows` line in `profile.yaml` is ignored.
+- **Forms open at once** (`browser.parallel_tabs`, 1 to 8, default 5; profiles set up before 0.4.0 usually say 3). More is faster but needs more memory. The tool uses one browser window, and Simplify fills every open form at the same time (see above). With **Fill all at once** off, Simplify fills one form at a time in front while Claude works on the others, and one Workday application runs at a time. Keep the window open; moving it, covering it or minimising it is fine. An old `browser.windows` line in `profile.yaml` is ignored.
 
 Chromium draws a tab that isn't in front only about once a second, which makes each click there take about 2 seconds. Cygnus keeps the tabs it is filling at full speed, and lets them slow down again once they are filled and waiting for you.
 

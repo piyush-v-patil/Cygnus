@@ -612,7 +612,7 @@ def run_wizard(paths: Paths, io: IO | None = None) -> int:
     data = {
         "sources": sources or [{"type": "csv", "path": str(paths.root / "jobs.csv")}],
         "filters": filters, "visa": visa, "fit": fit,
-        "resumes": resumes, "browser": {"parallel_tabs": 3, "headless": False, "simplify_consent": consent},
+        "resumes": resumes, "browser": {"parallel_tabs": 5, "headless": False, "simplify_consent": consent},
         "llm": {"score_model": "claude-haiku-5-5", "write_model": "claude-sonnet-5-5", "monthly_budget_usd": 20},
         "schedule": schedule,
         "notifications": {"discord": discord,
@@ -657,7 +657,7 @@ def step_speed(io: IO, cur: dict) -> dict:
     b, l = cur.get("browser") or {}, cur.get("llm") or {}
     io.say("\n== Speed ==\n  Forms open as tabs in one browser window; Simplify fills the front one, one at a time,\n"
            "  while Claude works on the others.")
-    tabs = ask_number(io, "Forms open at once (parallel_tabs, 1-8)", b.get("parallel_tabs", 3), 1, 8)
+    tabs = ask_number(io, "Forms open at once (parallel_tabs, 1-8)", b.get("parallel_tabs", 5), 1, 8)
     calls = ask_number(io, "Claude scoring calls at once (1-8)", l.get("parallel_calls", 4), 1, 8)
     return {"browser": {"parallel_tabs": tabs}, "llm": {"parallel_calls": calls}}
 
