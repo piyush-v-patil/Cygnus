@@ -58,11 +58,44 @@ def may_have_code(msg: EmailMessage) -> bool:
 
 def job_code(msg: EmailMessage) -> str | None:
     """The code in an email about a job application, or None."""
-    text = subject(msg) + "\n" + text_of(msg)
-    if not CODE_WORDS.search(text) or not (from_job_site(msg) or JOB_WORDS.search(text)):
+    if not job_code_words(msg):
         return None
+    text = subject(msg) + "\n" + text_of(msg)
     first = next((t for t in CODE_FIRST.findall(text) if re.search(r"\d", t)), None)
     return first or code_token(text_of(msg))
+
+
+def code_for(msg: EmailMessage, company: str, site: str, host: str, length: int | None, others: list[str]) -> str | None:
+    """The code in `msg` when it is for `company`'s form at `host` (`site`: "oracle"), which just
+    made its site send one; None when it names somebody else. Nothing is guessed: five wrong codes
+    lock you out of Oracle for half an hour."""
+    if not job_code_words(msg):
+        return None
+    body = re.sub(r"https?://\S+", " ", text_of(msg))
+    code = next((t for t in CODE_FIRST.findall(subject(msg) + "\n" + body) if re.search(r"\d", t)), None) \
+        or code_token(body, length)
+    if length and (code is None or len(code) != length):
+        alone = set(re.findall(rf"(?<![\w.+-])\d{{{length}}}(?![\w-])", subject(msg) + "\n" + body))
+        code = alone.pop() if len(alone) == 1 else None
+    if not code:
+        return None
+    name, addr = parseaddr(sender(msg))
+    pod = re.match(r"([a-z0-9-]+)\.fa\b", addr, re.I)          # eeho.fa.sender@... for eeho.fa.us2.oraclecloud.com
+    if pod and ".fa." in host:
+        return code if pod.group(1).lower() in (first := host.split(".")[0].lower(), *first.split("-")) else None
+    text = "\n".join((name, subject(msg), body))
+    if _named(text, [company]):
+        return code
+    m = JOB_SITES.search(addr.rpartition("@")[2])
+    if m and m.group(2).split(".")[0].split("(")[0].lower() not in f"{site} {host}".lower():
+        return None                                              # another job site's, and it does not say whose
+    return None if _named(text, [c for c in others if c != company]) else code
+
+
+def job_code_words(msg: EmailMessage) -> bool:
+    """An email with a code about a job application?"""
+    text = subject(msg) + "\n" + text_of(msg)
+    return bool(CODE_WORDS.search(text) and (from_job_site(msg) or JOB_WORDS.search(text)))
 
 
 def _named(text: str, companies: list[str]) -> str | None:

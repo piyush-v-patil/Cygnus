@@ -59,6 +59,7 @@
 
   // ---- labels
   const BUTTONISH = /^(attach|upload|browse|choose|select|drop|drag|add)\b.{0,40}(file|here|resume|cv|computer|device)?s?$|^(attach|upload|browse|select|choose|search|yes|no)$/i;
+  const PAPER = /\b(resume|cv|cover letter|transcript)\b/i;
   const LABELISH = "label, legend, [class*=label i], [class*=question i], [class*=title i], h2, h3, h4, h5, dt, th, strong";
   const own = (el) => {
     const refs = (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
@@ -104,7 +105,21 @@
   const labelOf = (el) => {
     const t = own(el);
     if (t && !BUTTONISH.test(t)) return t;
-    return around([el], new Set()) || t || human(el);
+    const a = around([el], new Set());
+    // Oracle: "Drop Resume Here", "Or", [Upload Resume]: the button names it, not the "Or"
+    if (el.type === "file" && (/^or$/i.test(a) || PAPER.test(t) && !PAPER.test(a))) return t || human(el);
+    return a || t || human(el);
+  };
+  // a name typed under "E-Signature" signs the application
+  const signs = (el, label) => {
+    const SIGN = /\b(e-?|electronic(ally)? |digital(ly)? |your )?(signature|sign(ed)? (by|here))\b/i;
+    if (SIGN.test(label)) return true;
+    for (let e = up(el), n = 0; e && n < 10; e = up(e), n++) {
+      if ([...e.querySelectorAll(CONTROL)].filter(visible).length > 3) return false;
+      const h = [...e.querySelectorAll("h1, h2, h3, h4, legend")].filter(visible).map(textOf);
+      if (h.length) return h.some((t) => t.length < 60 && SIGN.test(t));
+    }
+    return false;
   };
   const block = (el) => (arg.container && near(el, arg.container)) || near(el, "fieldset, .field, .form-group, [class*=form-field i], [class*=form-item i], [class*=question i], [class*=input-row i]") || up(el);
   const needed = (els, label) => {
@@ -236,6 +251,7 @@
     const f = { key, label, kind, input_type: tag === "INPUT" ? type : tag === "BUTTON" || (kind === "combobox" && tag !== "INPUT") ? "button" : "",
       required: needed([el], label), visible: visible(el), max_length: el.maxLength > 0 ? el.maxLength : null,
       accept: el.getAttribute("accept") || "", autocomplete: el.getAttribute("autocomplete") || "" };
+    if (kind === "text") f.signature = signs(el, label);
     if (kind === "select") {
       f.options = [...el.options].filter((o) => o.value !== "" && !EMPTY_CHOICE.test(norm(o.text))).map((o) => norm(o.text));
       const o = el.selectedOptions[0];

@@ -25,6 +25,8 @@ class Context:
         self.test_mode = test_mode
         self.open_tabs: dict = {}            # posting_key -> filled page, in review sessions
         self.tab_opened: dict = {}           # posting_key -> time.monotonic() when it was filled
+        self.code_turns: dict = {}          # site -> lock: whose emailed code is being waited for
+        self.used_codes: set[str] = set()   # emails whose code was typed into a form already
         self.user_activity = None            # browser/activity.py: is the user working in one of them?
         self.keep_tabs = False
         self.desktop = None                  # desktop.Desktop when this is the Windows app

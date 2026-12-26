@@ -14,6 +14,7 @@ import html
 import imaplib
 import logging
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -184,9 +185,10 @@ class Mailbox:
                 pass
 
     def wait_for(self, match: Callable[[EmailMessage], str | None], since: datetime, timeout_s: float,
-                 what: str = "the email") -> str | None:
+                 what: str = "the email", stop: threading.Event | None = None) -> str | None:
         """Poll until `match` returns something for a message that arrived after `since`.
-        Blocking: call it with asyncio.to_thread. None after `timeout_s`."""
+        Blocking: call it with asyncio.to_thread. None after `timeout_s`, or once `stop` is set."""
+        stop = stop or threading.Event()
         deadline = time.monotonic() + timeout_s
         m = None if self._fetch is not None else self._connect()
         seen: set[str] = set()
@@ -204,9 +206,8 @@ class Mailbox:
                         log.info("    found %s (from %s, %r)", what, sender(msg)[:80], subject(msg)[:80])
                         return got
                     log.debug("    not %s: from %s, %r", what, sender(msg)[:80], subject(msg)[:80])
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or stop.wait(self.poll_s):
                     return None
-                time.sleep(self.poll_s)
                 if m is not None:
                     m.noop()
         except (imaplib.IMAP4.error, OSError) as e:
