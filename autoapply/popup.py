@@ -1,31 +1,17 @@
-"""The emailed codes in front of every window on Windows, not only in the app (popup.cs)."""
+"""The emailed codes in front of every window on Windows, not only in the app (popup_window.py)."""
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
-import os
 import subprocess
 import sys
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger(__name__)
-SOURCE = Path(__file__).with_name("popup.cs")
-BUILT = Path(__file__).with_name("codes-popup.exe")       # in the installed app: made by packaging/build.py
+PROGRAM = [sys.executable, "-m", "autoapply.popup_window"]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
-def compile_popup(out: Path) -> None:
-    """With the C# compiler that is part of every Windows 10 and 11."""
-    csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
-    r = subprocess.run([str(csc), "/nologo", "/target:winexe", "/optimize", "/r:System.Windows.Forms.dll",
-                        "/r:System.Drawing.dll", f"/out:{out}", str(SOURCE)],
-                       capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
-    if r.returncode != 0:
-        raise OSError(f"csc: {(r.stdout or r.stderr).strip()[:300]}")
 
 
 def encode(codes: list[dict]) -> bytes:
@@ -40,20 +26,12 @@ class ScreenPopup:
     """Shows a list of codes; starts its small window program with the first one.
     `dismissed` is called (from a thread) with the id of a code you closed there."""
 
-    def __init__(self, folder: Path, dismissed: Callable[[str], None]):
-        self.folder, self.dismissed = folder, dismissed
+    def __init__(self, dismissed: Callable[[str], None]):
+        self.dismissed = dismissed
         self.off = sys.platform != "win32"
         self._proc = None
         self._shown: list[str] = []
         self._lock = threading.Lock()
-
-    def _program(self) -> Path:
-        if BUILT.exists():
-            return BUILT
-        own = self.folder / f"codes-popup-{hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:8]}.exe"
-        if not own.exists():
-            compile_popup(own)
-        return own
 
     def _listen(self, proc) -> None:
         for line in proc.stdout:
@@ -67,7 +45,7 @@ class ScreenPopup:
                 return
             try:
                 if self._proc is None or self._proc.poll() is not None:
-                    self._proc = subprocess.Popen([str(self._program())], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    self._proc = subprocess.Popen(PROGRAM, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                   stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
                     threading.Thread(target=self._listen, args=(self._proc,), daemon=True).start()
                 self._proc.stdin.write(encode(codes))     # never on the command line, where others can read it

@@ -236,4 +236,68 @@ def test_start_setup_review_and_quit(make_ctx, monkeypatch, tmp_path):
 def test_the_schedule_starts_the_launcher(release, monkeypatch):
     from autoapply.scheduler_windows import install_script
     s = install_script(["08:00"], None, None, 3, 50)
-    assert "Cygnus.exe'" in s and "-Argument 'run --limit 50'" in s
+    assert "Cygnus.exe'" in s and "-Argument 'run --limit 50'" in s            # an install from before 0.4.1
+    root = release[0]
+    (root / "start").mkdir()
+    (root / "start" / "cygnus.py").write_text("")
+    s = install_script(["08:00"], None, None, 3, 50)
+    assert f"-Execute '{root / 'start' / 'pythonw.exe'}'" in s
+    assert f"""-Argument '"{root / 'start' / 'cygnus.py'}" run --limit 50'""" in s
+
+
+@pytest.fixture
+def installed(tmp_path):
+    """packaging/start.py in an install folder; the versions there write down how they were started."""
+    import shutil
+    from pathlib import Path
+    root = tmp_path / "Cygnus app"
+    (root / "start").mkdir(parents=True)
+    shutil.copy(Path(__file__).parent.parent / "packaging" / "start.py", root / "start" / "cygnus.py")
+    for name, rc in (("runtime-good", 0), ("runtime-bad", 3)):
+        (root / name).mkdir()
+        for exe in ("python.exe", "pythonw.exe"):
+            p = root / name / exe
+            p.write_text(f"""#!{sys.executable}
+import sys
+open({str(root / 'started')!r}, 'a').write(repr([{name!r}, {exe!r}, *sys.argv[1:]]) + chr(10))
+sys.exit({rc})
+""")
+            p.chmod(0o755)
+    (root / "current.txt").write_text("runtime-good\napp-2\n")
+
+    def go(*args):
+        import subprocess
+        import time
+        (root / "started").unlink(missing_ok=True)
+        rc = subprocess.run([sys.executable, str(root / "start" / "cygnus.py"), *args], timeout=30).returncode
+        time.sleep(0.5)                                    # the app is not waited for
+        return rc, [eval(x) for x in (root / "started").read_text().splitlines()]
+    return root, go
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in programs; packaging/smoke.py tests the real ones")
+def test_the_launcher_starts_the_app_or_a_command(installed):
+    root, go = installed
+    assert go() == (0, [["runtime-good", "pythonw.exe", "-m", "autoapply.desktop"]])
+    assert go("run", "--limit", "5", "--profile-dir", "C:\\my files") == (
+        0, [["runtime-good", "python.exe", "-m", "autoapply", "run", "--limit", "5", "--profile-dir", "C:\\my files"]])
+    (root / "current.txt").write_text("runtime-bad\napp-3\n")
+    assert go("status")[0] == 3                             # a command's result is passed on
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in programs; packaging/smoke.py tests the real ones")
+def test_the_launcher_goes_back_when_an_update_does_not_start(installed):
+    root, go = installed
+    (root / "previous.txt").write_text("runtime-good\napp-2\n")
+    (root / "current.txt").write_text("runtime-bad\napp-3\n")
+    rc, started = go("--no-window")
+    assert rc == 0 and [s[0] for s in started] == ["runtime-bad", "runtime-good"]
+    assert (root / "current.txt").read_text().split()[1] == "app-2" and not (root / "previous.txt").exists()
+
+
+def test_no_program_of_our_own_is_built():
+    """An unsigned program is what antivirus programs block (0.4.0's Cygnus.exe was)."""
+    from pathlib import Path
+    repo = Path(__file__).parent.parent
+    assert not [*repo.glob("packaging/*.cs"), *repo.glob("autoapply/**/*.cs")]
+    assert "csc" not in (repo / "packaging" / "build.py").read_text(encoding="utf-8").lower()

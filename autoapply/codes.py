@@ -109,7 +109,7 @@ class CodeWatch:
         self._conn = None
         self._last_uid = 0
         from .popup import ScreenPopup
-        self.popup = ScreenPopup(ctx.paths.generated, self.dismiss)
+        self.popup = ScreenPopup(self.dismiss)
 
     def current(self) -> list[dict]:
         oldest = (now_utc() - SHOW_FOR).strftime("%Y-%m-%dT%H:%M:%SZ")

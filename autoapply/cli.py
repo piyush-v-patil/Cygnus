@@ -165,7 +165,8 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--app", action="store_true",
                     help="an icon that starts the review app right away (queue, Fill next, Settings)")
     s = sub.add_parser("schedule", help="Windows Task Scheduler")
-    s.add_argument("action", choices=["install", "remove", "show"])
+    s.add_argument("action", choices=["install", "remove", "show", "refresh"],
+                   help="refresh: point a schedule that is there at this copy of Cygnus (the installer does it)")
     a = sub.add_parser("answers", help="the answer bank")
     a.add_argument("action", choices=["list", "edit", "import-simplify"],
                    help="import-simplify: add the answers you saved in Simplify, and compare its visa answers")

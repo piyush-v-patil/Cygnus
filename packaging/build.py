@@ -20,7 +20,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO, DIST = HERE.parent, HERE.parent / "dist"
 PYTHON = "3.13.9"
-CSC = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
 
 def runtime_id() -> str:
@@ -31,11 +30,23 @@ def runtime_id() -> str:
     return "runtime-" + h.hexdigest()[:12]
 
 
-def make_runtime(dest: Path) -> None:
+def unpack_python(dest: Path) -> None:
     z = DIST / "python.zip"
-    urllib.request.urlretrieve(f"https://www.python.org/ftp/python/{PYTHON}/python-{PYTHON}-embed-amd64.zip", z)
+    if not z.exists():
+        urllib.request.urlretrieve(f"https://www.python.org/ftp/python/{PYTHON}/python-{PYTHON}-embed-amd64.zip", z)
     with zipfile.ZipFile(z) as f:
         f.extractall(dest)
+
+
+def make_launcher(dest: Path) -> None:
+    """The place the shortcuts and the schedule point at. No program of our own: Python's is
+    signed, and an unsigned one is what antivirus programs block."""
+    unpack_python(dest)
+    shutil.copy(HERE / "start.py", dest / "cygnus.py")
+
+
+def make_runtime(dest: Path) -> None:
+    unpack_python(dest)
     site = dest / "Lib" / "site-packages"
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "--no-compile", "--only-binary", ":all:",
                            "--target", str(site), "-r", str(HERE / "requirements.txt")])
@@ -87,13 +98,10 @@ def main() -> None:
     root.mkdir(parents=True)
     make_runtime(runtime)
     make_app(app, __version__)
-    from autoapply.popup import compile_popup
-    compile_popup(app / "autoapply" / "codes-popup.exe")
+    make_launcher(root / "start")
     (root / "current.txt").write_text(f"{runtime.name}\n{app.name}\n", encoding="ascii")
     shutil.copy(HERE / "autoapply.cmd", root)
-    icon_image(256).save(DIST / "cygnus.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
-    subprocess.check_call([CSC, "/nologo", "/target:winexe", "/optimize", "/r:System.Windows.Forms.dll",
-                           f"/win32icon:{DIST / 'cygnus.ico'}", f"/out:{root / 'Cygnus.exe'}", str(HERE / "Cygnus.cs")])
+    icon_image(256).save(root / "cygnus.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
     (release / "x").parent.mkdir(parents=True)
     (release / "cygnus-update.json").write_text(json.dumps(
         {"version": __version__, "app": pack(app, release), "runtime": pack(runtime, release)}, indent=1))

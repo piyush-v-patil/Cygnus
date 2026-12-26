@@ -2,7 +2,7 @@
 
 The install folder holds small versioned parts and a pointer to the ones in use:
 
-    Cygnus.exe             the launcher: starts what current.txt names
+    start/                 the launcher (packaging/start.py): starts what current.txt names
     current.txt            line 1: the runtime folder, line 2: the app folder
     runtime-<id>/          Python and its libraries (changes rarely)
     app-<version>/         Cygnus itself (about 1 MB)
@@ -41,6 +41,13 @@ def install_root() -> Path | None:
     """The app's install folder, or None when Cygnus runs from a git checkout."""
     root = Path(sys.prefix).parent
     return root if (root / "current.txt").is_file() and Path(sys.prefix).name.startswith("runtime-") else None
+
+
+def launcher(root: Path) -> list[str]:
+    """The command that starts the version in use, also after an update. Installs from before
+    0.4.1 have a Cygnus.exe instead, which updates leave where it is."""
+    script = root / "start" / "cygnus.py"
+    return [str(root / "start" / "pythonw.exe"), str(script)] if script.is_file() else [str(root / "Cygnus.exe")]
 
 
 def _key(version: str) -> tuple:

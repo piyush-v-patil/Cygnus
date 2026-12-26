@@ -43,14 +43,23 @@ def install_script(times: list[str], python: str | None, profile_dir: str | None
 def program() -> tuple[str, str]:
     """What the task starts: (program, arguments before `run`). The installed app's launcher
     always starts the version in use, also after an update."""
-    from .updates import install_root
+    from .updates import install_root, launcher
     root = install_root()
-    return (str(root / "Cygnus.exe"), "") if root is not None else (sys.executable, "-m autoapply ")
+    if root is None:
+        return sys.executable, "-m autoapply "
+    exe, *script = launcher(root)
+    return exe, "".join(f'"{s}" ' for s in script)
 
 
 def remove_script() -> str:
     return (f"Unregister-ScheduledTask -TaskName {_ps_quote(TASK_NAME)} -Confirm:$false -ErrorAction SilentlyContinue; "
             f"Write-Output 'Removed {TASK_NAME}'")
+
+
+def installed() -> bool:
+    r = subprocess.run(["schtasks", "/Query", "/TN", TASK_NAME], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0
 
 
 def show_script() -> str:
@@ -95,6 +104,10 @@ def run_schedule(action: str, ctx: Context) -> tuple[bool, str]:
 
 def schedule_command(action: str, ctx: Context, profile_dir: str | None) -> int:
     sched = ctx.profile.schedule
+    if action == "refresh":               # the installer, after the launcher moved: only a schedule that is there
+        if sys.platform != "win32" or sched.mode == "manual" or not installed():
+            return 0
+        action = "install"
     if action == "install" and sched.mode == "manual":
         print("schedule.mode is manual - nothing to install. Set daily or twice_daily in profile.yaml.")
         return 0

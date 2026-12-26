@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -51,9 +52,36 @@ def post(path: str, data: dict, **kw) -> str:
     return r.text
 
 
-def quit_app(exe: Path) -> None:
+START = [str(APP / "start" / "pythonw.exe"), str(APP / "start" / "cygnus.py")]      # what the icons start
+
+
+def check_programs() -> None:
+    """Every program we install is signed by its makers (the uninstaller is Inno Setup's), and
+    the shortcuts lead to one of them: an unsigned program is what antivirus programs block."""
+    ps = ("$sh = New-Object -ComObject WScript.Shell; "
+          "$desk = $sh.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Cygnus.lnk'); "
+          "$menu = $sh.CreateShortcut([Environment]::GetFolderPath('Programs') + '\\Cygnus.lnk'); "
+          "$files = Get-ChildItem -Recurse -File $env:CYG_APP | Where-Object { $_.Extension -in '.exe','.dll','.com','.scr' }; "
+          "@{ links = @($desk, $menu | ForEach-Object { $_.TargetPath + '|' + $_.Arguments + '|' + $_.IconLocation }); "
+          "programs = @($files | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "
+          "$_.Name + '|' + $s.Status + '|' + $s.SignerCertificate.Subject }) } | ConvertTo-Json")
+    # the workflow runs in PowerShell 7, whose module folders Windows' own PowerShell cannot use
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=180,
+                       env={**env, "CYG_APP": str(APP)})
+    assert not r.stderr.strip(), r.stderr
+    got = json.loads(r.stdout)
+    want = f'{START[0]}|"{START[1]}"|{APP / "cygnus.ico"},0'.lower()
+    assert [x.lower() for x in got["links"]] == [want, want], got["links"]
+    assert any(p.startswith("pythonw.exe|Valid|") for p in got["programs"]), got["programs"]
+    bad = [p for p in got["programs"] if p.split("|")[1] != "Valid" and p.split("|")[0] != "unins000.exe"]
+    assert not bad, bad
+    print(f"ok: {len(got['programs']) - 1} programs, all signed; the icons start Python's", flush=True)
+
+
+def quit_app(exe: list[str]) -> None:
     start = time.monotonic()
-    subprocess.run([str(exe), "--quit"], check=True, timeout=90)
+    subprocess.run([*exe, "--quit"], check=True, timeout=90)
     took = time.monotonic() - start
     print(f"ok: quit in {took:.1f} s", flush=True)
     if took > 20:
@@ -70,20 +98,23 @@ def main() -> None:
     os.environ["AUTOAPPLY_HOME"] = str(HOME)
     os.environ["CYGNUS_UPDATE_TEST_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
 
+    APP.mkdir(parents=True)                      # over an install from before 0.4.1
+    shutil.copy(r"C:\Windows\System32\where.exe", APP / "Cygnus.exe")
     subprocess.run([str(DIST / "CygnusSetup.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", f"/LOG={OUT / 'install.log'}"],
                    check=True, timeout=300)
-    exe = APP / "Cygnus.exe"
-    assert exe.exists()
+    exe = START
+    assert not (APP / "Cygnus.exe").exists()
+    check_programs()
     out = subprocess.run(["cmd", "/c", str(APP / "autoapply.cmd"), "--help"], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "schedule" in out.stdout, out
     print("ok: installed; its autoapply command runs", flush=True)
 
-    subprocess.Popen([str(exe)])
+    subprocess.Popen(exe)
     wait("the app opens its setup page", lambda: "Set up Cygnus" in get("/setup").text, 90)
     log = next((HOME / "logs").glob("*-app.log")).read_text(encoding="utf-8")
     assert "no tray icon" not in log, log
     first = running()["pid"]
-    subprocess.run([str(exe)], timeout=60)
+    subprocess.run(exe, timeout=60)
     time.sleep(8)
     assert running()["pid"] == first
     print("ok: a second start finds the first", flush=True)
@@ -101,9 +132,9 @@ def main() -> None:
     steps = get("/setup/state").json()["steps"]
     assert steps["resume"] and steps["profile"] and not steps["key"], steps
     print("ok: resume and preferences are saved", flush=True)
-    code = subprocess.run([str(exe), "status"], timeout=60).returncode
+    code = subprocess.run([*exe, "status"], timeout=60).returncode
     assert code == 0, code
-    print("ok: Cygnus.exe runs a command (what the schedule uses)", flush=True)
+    print("ok: the launcher runs a command (what the schedule uses)", flush=True)
 
     before = get("/app/state").json()
     wait("the update is found", lambda: get("/app/state").json()["newer"] == "99.0.0", 60)
@@ -122,13 +153,13 @@ def main() -> None:
     good = (APP / "current.txt").read_text()
     (APP / "previous.txt").write_text(good)
     (APP / "current.txt").write_text(good.replace("app-99.0.0", "app-99.0.1"))
-    subprocess.Popen([str(exe), "--no-window"])
+    subprocess.Popen([*exe, "--no-window"])
     wait("a version that does not start is undone", lambda: get("/app/state").json()["version"] == "99.0.0", 90)
 
     quit_app(exe)
     assert not (HOME / "desktop.json").exists() and not (HOME / "autoapply.lock").exists()
     subprocess.run([str(APP / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES"], check=True, timeout=120)
-    wait("uninstalling removes the app and keeps the profile", lambda: not exe.exists() and (HOME / "profile.yaml").exists(), 60)
+    wait("uninstalling removes the app and keeps the profile", lambda: not Path(exe[1]).exists() and (HOME / "profile.yaml").exists(), 60)
 
 
 if __name__ == "__main__":
