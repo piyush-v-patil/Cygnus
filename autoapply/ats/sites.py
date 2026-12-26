@@ -187,7 +187,9 @@ SITES: dict[str, Site] = {s.name: s for s in (
          next="[class*='apply-flow-pagination'] button[aria-label='Next'], [class*='apply-flow-pagination'] button[aria-label='Continue'], "
               "[class*='apply-flow-pagination'] button:has-text('Next')",
          submit="[class*='apply-flow-pagination'] button[aria-label^='Submit'], [class*='apply-flow-pagination'] button:has-text('Submit')",
-         error=".input-row__validation, .input-row--invalid [role=alert]", container=".input-row"),
+         error=".input-row__validation, .input-row--invalid [role=alert]", container=".input-row",
+         # sleeps: Next is grey only while the page loads something (after the resume import, a country, ...)
+         hints={"sleeps": True, "emails_code": True}),
     # ---- one page, no account
     Site("smartrecruiters", "SmartRecruiters",
          _first(_path(r"^/(?P<co>[^/]+)/(?P<id>\d{6,})", r"^jobs\.smartrecruiters\.com$"),

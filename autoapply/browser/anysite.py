@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -37,7 +38,7 @@ SKIP_FRAMES = re.compile(r"recaptcha|hcaptcha|turnstile|captcha|google(tagmanage
 
 # ------------------------------------------------------- what buttons say --
 OTHER_WAY = re.compile(r"linked ?in|indeed|google|facebook|apple\b|microsoft|\bseek\b|xing|whatsapp|wechat|dropbox"
-                       r"|one ?drive|\bsso\b|refer|share|save (this )?job|later|alert|talent (community|network)", re.I)
+                       r"|^apply with$|one ?drive|\bsso\b|refer|share|save (this )?job|later|alert|talent (community|network)", re.I)
 APPLY = re.compile(r"^(easy |quick |start (to )?)?apply\b.{0,30}$|^i.?m interested$|^start (your |my |the |an )?application$"
                    r"|^(fill (out|in)|complete) (the |an )?application( form)?$|^continue (your |my )?application$", re.I)
 MANUALLY = re.compile(r"manual|without (a |an )?(resume|cv|account|sign)|from scratch|fill (out|in)", re.I)
@@ -154,7 +155,8 @@ def _field(r: dict, root) -> Field:
     return Field(key=r["key"], label=r["label"], kind=r["kind"], required=bool(r.get("required")),
                  options=r.get("options") or [], value=r.get("value") or "", visible=bool(r.get("visible", True)),
                  input_type=r.get("input_type") or "", max_length=r.get("max_length"), accept=r.get("accept") or "",
-                 autocomplete=r.get("autocomplete") or "", root=root)
+                 autocomplete=r.get("autocomplete") or "",
+                 signature=bool(r.get("signature")), root=root)
 
 
 # a button's words, also when it is a web component that draws them in its shadow root
@@ -294,12 +296,32 @@ async def wait_look(page, hints: dict, timeout_s: float, applied: bool = False) 
                 await click(page, lk.cookies)
             await asyncio.sleep(0.4)
             lk.cookies = None
-        if lk.state != "loading" and last is not None and (last.state, last.mark) == (lk.state, lk.mark):
+        if lk.state != "loading" and not asleep(lk, hints) and last is not None and (last.state, last.mark) == (lk.state, lk.mark):
             return lk
         if loop.time() >= deadline:
             return lk
         last = lk
         await asyncio.sleep(0.6)
+
+
+def asleep(lk: Look, hints: dict) -> bool:
+    """The site is still loading a part of this page (it shows that by a grey Next)."""
+    return bool(hints.get("sleeps") and lk.next is not None and lk.next.off)
+
+
+async def _awake(page, lk: Look, hints: dict) -> Look:
+    """Wait for a grey Next: it wakes up once the page is complete, or has loaded. (A grey Submit
+    there may only mean that an answer of yours is missing: no long wait for that.)"""
+    slow = hints.get("sleeps")
+    deadline = asyncio.get_running_loop().time() + (60 if slow and lk.next is not None else 4)
+
+    def grey() -> bool:
+        b = lk.next or (lk.submit if slow else None)
+        return b is not None and b.off
+    while grey() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.5)
+        lk = await look(page, hints, applied=True)
+    return lk
 
 
 async def read_fields(page, hints: dict) -> list[Field]:
@@ -380,6 +402,9 @@ def best_option(value: str, options: list[str]) -> int | None:
     norm = [normalize_question(o) for o in options]
     if want in norm:
         return norm.index(want)
+    bare = [normalize_question(re.sub(r"\+\d[\d -]*", " ", o).strip(" ()")) for o in options]
+    if bare.count(want) == 1:                            # "+1 (United States)"
+        return bare.index(want)
     starts = [i for i, o in enumerate(norm) if re.match(re.escape(want) + r"\b", o)]
     return starts[0] if len(starts) == 1 else None
 
@@ -476,7 +501,7 @@ CONTACT = {                       # canonical detail -> the whole label of a que
     "phone": r"(mobile |cell |primary |home |contact )?(phone|telephone|mobile|cell)( number)?( mobile| cell)?",
     "address": r"(street |home |mailing )?address( line)?( 1)?|street", "city": r"city|town|city town",
     "state": r"state|state province|province|state region|region", "zip": r"zip|zip code|postal code|zip postal code|postcode",
-    "country": r"country|country region|country of residence", "location": r"(current )?location|location city",
+    "phone country": r"(phone )?country (phone |calling |dialing )?code", "country": r"country|country region|country of residence", "location": r"(current )?location|location city",
     "linkedin": LINK_TO + r"linked ?in( profile| page)?( url| link)?( if you have one)?",
     "github": LINK_TO + r"git ?hub( profile| page| account)?( url| link)?( if you have one)?",
     "website": r"(personal )?(website|portfolio)( url| link)?|other website"}
@@ -529,6 +554,8 @@ async def fill_known_facts(ctx, page, fields: list[Field], run: "Run") -> None:
                 or (normalize_question(f.label), f.kind) in run.known:
             continue
         value, source = run.facts.get(name) if name else None, "contact"
+        if name == "phone country" and value is None and f.kind != "text":
+            value = run.facts.get("country")
         legal = value is None and ctx.profile.visa.confirmed and f.kind in CHOICE_KINDS | {"combobox", "select"} \
             and (SPONSOR.search(f.label) or AUTHORIZED.search(f.label))
         if legal:
@@ -572,6 +599,8 @@ class Run:
     guessed: set = field(default_factory=set)         # fields that had a value when the page opened
     facts: dict | None = None
     no_simplify: bool = False                         # its panel does not come on this site
+    seen: set = field(default_factory=set)            # questions of this page that were looked at
+    turn: asyncio.Lock | None = None                  # held from asking for an emailed code until it is in
     since: datetime | None = None                     # when the last button was clicked: a code came after it
 
     @property
@@ -610,6 +639,10 @@ async def _simplify(ctx, page, run: Run) -> None:
         run.no_simplify = e.reason == "simplify_missing"
 
 
+# reads your details from the resume (Oracle: and attaches it); the upload vanishes once it is done
+IMPORT = re.compile(r"\bimport (your |my )?(profile|details|information)\b", re.I)
+
+
 async def _attach_resume(ctx, page, lk: Look, run: Run) -> str | None:
     """Your resume into this page's upload, if it has one. Returns that field's key."""
     from .fill import PlanEntry, _missing
@@ -618,14 +651,15 @@ async def _attach_resume(ctx, page, lk: Look, run: Run) -> str | None:
     files = [f for f in lk.fields if f.kind == "file" and f.visible and not f.is_cover_letter]
     # named for it, or the only upload and nothing says it is for something else
     f = next((f for f in files if f.is_resume), None)
-    if f is None and len(files) == 1 and not re.search(r"transcript|photo|picture|certificat|portfolio|sample", files[0].label, re.I):
+    has_it = any(p.source == "resume" for p in run.everything)
+    if f is None and len(files) == 1 and not has_it and not re.search(r"transcript|photo|picture|certificat|portfolio|sample", files[0].label, re.I):
         f = files[0]
     if f is None and files:
         return None
     if f is not None and run.resume_name.lower() in f.value.lower():
         run.plan.append(PlanEntry(f.key, f.label, "file", run.resume_name, "resume", f.required))
         return f.key
-    if f is None and (lk.upload is None or any(p.source == "resume" for p in run.everything)):
+    if f is None and (lk.upload is None or has_it):
         return None
     run.step(f"attaching {run.resume_name}")
     try:
@@ -639,9 +673,15 @@ async def _attach_resume(ctx, page, lk: Look, run: Run) -> str | None:
         log.info("    the resume did not go in: %s", str(e).splitlines()[0][:150])
         if f is None:
             return None
+        if IMPORT.search(f.label):
+            return f.key
         run.missing.append({**_missing(f, "the upload did not take your resume; attach it in the open form"), "required": True})
         return f.key
-    if not await _shows(page, run.resume_name) and f is not None:
+    imports = f is not None and bool(IMPORT.search(f.label))
+    if not await _shows(page, run.resume_name, 40 if imports else 12) and f is not None:
+        if imports:                                       # a help, not the application's own upload
+            log.info("    the site did not import your resume; going on without that")
+            return f.key
         run.missing.append({**_missing(f, "your resume did not show up in the form; attach it there"), "required": True})
         return f.key
     run.plan.append(PlanEntry(f.key if f else "upload:resume", f.label if f else "Resume", "file", run.resume_name,
@@ -665,24 +705,25 @@ async def _shows(page, name: str, timeout_s: float = 12) -> bool:
     return False
 
 
-async def _settled(page, hints: dict, quiet_s: float = 1.5, timeout_s: float = 25) -> Look:
+async def _settled(page, hints: dict, quiet_s: float = 1.5) -> Look:
     """Many sites read the resume and fill fields from it: wait until nothing changes."""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_s
+    deadline = loop.time() + (60 if hints.get("sleeps") else 25)
     lk = await look(page, hints)
     since = loop.time()
     while loop.time() < deadline and loop.time() - since < quiet_s:
         await asyncio.sleep(0.4)
         now = await look(page, hints)
-        if [(f.key, f.value) for f in now.fields] != [(f.key, f.value) for f in lk.fields]:
+        if asleep(now, hints) or [(f.key, f.value) for f in now.fields] != [(f.key, f.value) for f in lk.fields]:
             since = loop.time()
         lk = now
     return lk
 
 
-async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True) -> Look:
-    """Fill the page that is showing. What only you can answer goes to run.missing."""
-    from .fill import PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note, stop_if_applied
+async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: bool = False) -> Look:
+    """Fill the page that is showing. What only you can answer goes to run.missing.
+    `late`: only questions that came up after the page was filled (an address, once the country is in)."""
+    from .fill import _missing, PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note, stop_if_applied
     before = {f.key: f.value for f in lk.fields}
     run.guessed = {f.key for f in lk.fields if f.kind == "text" and not f.empty}
     ahead = None
@@ -698,20 +739,25 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True) -> Loo
         f.filled_by_simplify = f.key in by_simplify
     if run.check_consistency:
         await correct_legal_answers(page, lk.fields, ctx.profile, run.plan, run.missing)
-    skip = {k} if (k := await _attach_resume(ctx, page, lk, run)) else set()
-    if any(p.source == "resume" for p in run.plan):
+    skip = {k} if not late and (k := await _attach_resume(ctx, page, lk, run)) else set()
+    if not late and any(p.source == "resume" for p in run.plan):
         lk = await _settled(page, run.hints)
     done = {p.key for p in run.plan} | {m["key"] for m in run.missing}
     for f in lk.fields:
         if not f.empty and f.visible and f.kind != "file" and f.key not in done:
             run.plan.append(PlanEntry(f.key, f.label, f.kind, f.value, "simplify" if f.key in by_simplify else "site",
                                       f.required, f.options, note=legal_note(f, ctx.profile)))
-    seen: set[str] = set()
+    seen = run.seen = set(run.seen) if late else set()
     for _ in range(3):                        # an answer can bring up another question
         new = [f for f in lk.fields if f.key not in seen and f.visible]
         if not new:
             break
         seen |= {f.key for f in new}
+        for f in new:
+            if f.signature and f.empty and (normalize_question(f.label), f.kind) not in run.known:
+                run.missing.append({**_missing(f, "your signature: only you can sign the application"), "no_bank": True,
+                                    "suggested": contact_facts(ctx).get("full name"), "from": "your name on earlier forms"})
+        new = [f for f in new if f.key not in {m["key"] for m in run.missing}]
         await fill_known_facts(ctx, page, new, run)
         await fill_blanks(ctx, page, new, skip | {p.key for p in run.plan} | {m["key"] for m in run.missing}, run.plan,
                           run.missing, run.generated, run.posting, run.desc, run.resume_text, run.step, known=run.known,
@@ -746,18 +792,58 @@ async def _advance(page, lk: Look, run: Run, timeout_s: float = 30) -> tuple[str
     return "same", now
 
 
+async def _code_turn(ctx, lk: Look, run: Run) -> None:
+    """Before a button that makes the site email a code: one form of this site at a time, so
+    that the code that comes is this form's. Released once the code is in, or did not come."""
+    if ctx.mailbox is None or run.turn or not run.hints.get("emails_code") or len(lk.questions) > 3 \
+            or not any(contact_name(f.label) == "email" for f in lk.questions):
+        return
+    from .fill import _booked_as_waiting
+    lock = ctx.code_turns.setdefault(run.hints["site"], asyncio.Lock())
+    if lock.locked():
+        run.step(f"waiting for another {run.hints['label']} form to get its code")
+    with _booked_as_waiting():
+        await lock.acquire()
+    run.turn = lock
+
+
+def _end_turn(run: Run) -> None:
+    if run.turn is not None:
+        run.turn.release()
+        run.turn = None
+
+
+async def _await_code(ctx, page, lk: Look, run: Run) -> tuple[str | None, bool]:
+    """(the code from your mailbox, False), or (None, True) when you typed it in the page first."""
+    from .fill import _booked_as_waiting
+    from .submit import find_code
+    stop = threading.Event()
+    since = run.since or datetime.now(timezone.utc) - timedelta(minutes=2)
+    task = asyncio.create_task(find_code(ctx, run.key, lk.root, since, stop=stop))
+    try:
+        with _booked_as_waiting():
+            while not (await asyncio.wait({task}, timeout=1.5))[0]:
+                if (await look(page, run.hints, applied=True)).state not in ("code", "loading"):
+                    return None, True
+        return task.result(), False
+    finally:
+        stop.set()
+
+
 async def _enter_mail_code(ctx, page, lk: Look, run: Run) -> None:
     """A code step on the way (Oracle confirms your email address like this)."""
-    from .submit import find_code, type_code
+    from .submit import type_code
     if ctx.mailbox is None:
         raise _stuck("email_code", f"{run.hints['label']} emailed you a code. Type the code from that email on this card")
     run.step("waiting for the code from your email")
-    code = await find_code(ctx, run.key, lk.root, run.since or datetime.now(timezone.utc) - timedelta(minutes=2))
+    code, done = await _await_code(ctx, page, lk, run)
+    if done:
+        return
     if not code:
         raise _stuck("email_code", f"{run.hints['label']} emailed you a code, but no such email arrived in "
                                    f"{int(ctx.profile.mail.wait_s)}s. Type the code on this card")
     why = await type_code(lk.root, code)
-    if why:
+    if why and (await look(page, run.hints, applied=True)).state in ("code", "loading"):
         raise _stuck("email_code", f"{why}. Type the code from the email on this card")
     for _ in range(20):
         await asyncio.sleep(1)
@@ -791,13 +877,22 @@ async def _remember_job(ctx, page, lk: Look, run: Run) -> None:
 async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
     """Go on from the page that is showing. True: everything is filled and Submit is on screen.
     False: this page has questions for you (run.missing)."""
+    try:
+        return await _walk(ctx, page, run, skip_simplify_first)
+    finally:
+        _end_turn(run)
+
+
+async def _walk(ctx, page, run: Run, skip_simplify_first: bool) -> bool:
     from .fill import AlreadyApplied, _missing, stop_if_applied
     label = run.hints["label"]
     timeout = ctx.profile.browser.page_timeout_s
     pages = clicks = guests = notices = 0
     job_page: set[str] = set()                    # questions beside the job itself ("get job alerts")
     while pages < MAX_PAGES:
-        lk = await wait_look(page, run.hints, timeout, applied=clicks > 0)
+        lk = await wait_look(page, run.hints, timeout, applied=clicks > 0 or bool(run.old))
+        if lk.state != "code":
+            _end_turn(run)
         if lk.notice is not None and notices < 4:               # before Submit only: walk() never follows one
             notices += 1
             log.info("    closing the message on the page (%s)", lk.notice.text)
@@ -857,6 +952,7 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
                                            "then click Keep filling: Cygnus goes on from there")
         if lk.state == "code":
             await _enter_mail_code(ctx, page, lk, run)
+            _end_turn(run)
             continue
 
         await stop_if_applied(page)
@@ -865,17 +961,23 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
         name = lk.name(pages + 1)
         run.step(f"{name}: filling")
         lk = await fill_page(ctx, page, lk, run, simplify=not (skip_simplify_first and pages == 0))
+        for _ in range(3):                                 # a part that loads after an answer
+            if run.missing and not run.hints.get("sleeps"):
+                break
+            lk = await _awake(page, lk, run.hints)
+            if lk.notice is not None and notices < 4:      # Oracle's "Before submitting" comes a moment later
+                notices += 1
+                await click(page, lk.notice)
+                await asyncio.sleep(1)
+                lk = await look(page, run.hints, applied=True)
+            if not any(f.empty and f.key not in run.seen for f in lk.questions):
+                break
+            lk = await fill_page(ctx, page, lk, run, simplify=False, late=True)
         if run.missing:
             log.info("    %s: %d question(s) need your answer", name, len(run.missing))
             return False
         if lk.final:
             return True
-        if lk.next is not None and lk.next.off:            # it wakes up once the page is complete
-            for _ in range(8):
-                await asyncio.sleep(0.5)
-                lk = await look(page, run.hints, applied=True)
-                if lk.next is None or not lk.next.off:
-                    break
         if lk.next is None or lk.next.off:
             if lk.final:
                 return True
@@ -883,6 +985,7 @@ async def walk(ctx, page, run: Run, skip_simplify_first: bool = False) -> bool:
                          "to go on with. Finish it in the open tab (Keep filling goes on from the page you reach)")
         run.track["clicked"] = lk.next.text
         run.step(f"{name}: {lk.next.text}")
+        await _code_turn(ctx, lk, run)
         res, now = await _advance(page, lk, run)
         if res == "errors":
             by_key = {f.key: f for f in now.fields}

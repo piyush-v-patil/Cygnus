@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass, field
 from importlib import resources
@@ -35,6 +36,7 @@ class Field:
     accept: str = ""
     filled_by_simplify: bool = False
     autocomplete: str = ""        # the HTML autocomplete attribute ("given-name"), when read by anysite.py
+    signature: bool = False   # typing here signs the application: only you do that
     root: object = field(default=None, repr=False, compare=False)   # the frame it is in (anysite.py)
     section: str = ""             # a repeatable entry ("Work Experience 2"): its answers are never banked
 
@@ -239,7 +241,11 @@ async def _set_checked(page, loc, want: bool) -> None:
     try:
         await (loc.check if want else loc.uncheck)(timeout=4000)
     except Exception:  # noqa: BLE001 - styled inputs: click whatever shows instead
-        await _check_option(page, loc, attempt_native=False)
+        # the box itself first: a click on its label can hit a link in it (Oracle's opens the terms)
+        with contextlib.suppress(Exception):
+            await loc.evaluate("el => el.click()")
+        if await loc.is_checked() != want:
+            await _check_option(page, loc, attempt_native=False)
     if await loc.is_checked() != want:
         raise FillError(f"the box did not {'tick' if want else 'untick'}")
 

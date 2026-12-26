@@ -641,20 +641,35 @@ async def _needs_code(ctx, posting_key: str, page, sub, info: str) -> dict:
     return {"state": STUCK, "detail": "the board emailed you a security code - enter it on the Stuck card"}
 
 
-async def find_code(ctx, posting_key: str, page, since: datetime, timeout_s: float | None = None) -> str | None:
+async def find_code(ctx, posting_key: str, page, since: datetime, timeout_s: float | None = None,
+                    stop=None) -> str | None:
     """The code from the board's email, read from your mailbox (None: mail is off or no email came)."""
     import asyncio
-    from ..mailbox import MailError, security_code
+    from ..codes import code_for
+    from ..mailbox import MailError, security_code, sender, subject
     box = ctx.mailbox
     if box is None:
         return None
     _, length = await code_fields(page)
     company = ctx.ledger.get(posting_key).get("company") or ""
+    ref = parse_key(posting_key)
+    others = [r[0] for r in ctx.ledger.db.execute("SELECT DISTINCT p.company FROM postings p JOIN applications a "
+                                                  "USING(posting_key)") if r[0]]
+
+    def match(m):
+        mid = str(m.get("Message-ID") or f"{sender(m)} {subject(m)} {m.get('Date')}")
+        if mid in ctx.used_codes:                       # another form's, or one that was not taken
+            return None
+        code = security_code(m, company, length)
+        if form_hints(ref.ats).get("walk"):
+            code = code_for(m, company, ref.ats, ref.board_token or "", length, others)
+        if code:
+            ctx.used_codes.add(mid)
+        return code
     wait = ctx.profile.mail.wait_s if timeout_s is None else timeout_s
     log.info("    waiting up to %ds for the security code email", int(wait))
     try:
-        return await asyncio.to_thread(box.wait_for, lambda m: security_code(m, company, length), since, wait,
-                                       "the security code email")
+        return await asyncio.to_thread(box.wait_for, match, since, wait, "the security code email", stop)
     except MailError as e:
         log.warning("    could not read the mailbox: %s", e)
         return None

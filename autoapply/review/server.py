@@ -88,6 +88,9 @@ class Session:
         self.health_ok = False             # the full health check passed once this session
         self.events: list[str] = []        # recorded without a click here; open pages show them
         self._unrecordable: set[str] = set()
+        self.go_on = None                  # create_app: go on filling from the page a tab is on
+        self._passed: dict[str, tuple] = {}     # stopped forms whose tab got past what stopped them
+        self._went_on: dict[str, int] = {}
         from ..codes import CodeWatch
         self.codes = CodeWatch(ctx)        # codes job sites emailed you, for the popup
 
@@ -176,12 +179,44 @@ class Session:
             done.append(key)
         return done
 
+    async def go_on_past_stops(self) -> list[str]:
+        """You typed the emailed code, signed in or solved the CAPTCHA in the open tab itself:
+        go on filling from there, without a click on Keep filling. Returns the keys gone on with."""
+        from ..ats import SITES, form_hints, parse_key
+        from ..browser.anysite import look
+        done = []
+        for key, tab in list(self.ctx.live_tabs().items()):
+            if self.filling or self.lock.locked() or self.go_on is None:
+                break
+            row, ats = self.ctx.ledger.get(key), parse_key(key).ats
+            why = str(row.reason or "").partition(":")[0]
+            if row.state != STUCK or ats not in SITES or why not in ("email_code", "login_required", "captcha") \
+                    or self.ctx.ledger.submit_clicked(key) or self._went_on.get(key, 0) >= 3:
+                continue
+            try:
+                lk = await asyncio.wait_for(look(tab, form_hints(ats), applied=True), 5)
+            except asyncio.TimeoutError:
+                continue
+            user = self.ctx.user_activity
+            now = (lk.state, lk.mark)
+            if lk.state != "form" or self._passed.get(key) != now or user is not None and user.busy():
+                self._passed[key] = now                  # the same page twice in a row, and you are not typing
+                continue
+            self._passed.pop(key, None)
+            self._went_on[key] = self._went_on.get(key, 0) + 1
+            msg = f"{row.get('company')} - {row.get('title')}: {await self.go_on(key)}"
+            log.info("%s", msg)
+            self.events.append(msg)
+            done.append(key)
+        return done
+
     async def watch(self) -> None:
         """record_sent_tabs, over and over, for as long as the session lasts."""
         while True:
             await asyncio.sleep(WATCH_EVERY_S)
             try:
                 await self.record_sent_tabs()
+                await self.go_on_past_stops()
             except Exception as e:  # noqa: BLE001 - e.g. the browser is closing; look again later
                 log.debug("looking for submitted tabs failed: %s: %s", type(e).__name__, e)
 
@@ -599,6 +634,8 @@ def create_app(ctx, session: Session | None = None, port: int = 8765) -> FastAPI
             except Stuck as e:
                 _stuck(ctx, key, e, page)
                 return f"{site} stopped: {e}"
+
+    sess.go_on = _go_on
 
     async def _after_answers(key: str, res: dict, show: bool) -> str:
         """Type new answers into open tabs, optionally show this form; the flash message."""

@@ -191,3 +191,58 @@ def test_the_popup_on_the_screen_gets_every_change(make_ctx, monkeypatch, tmp_pa
         Code("x1", "Acme Inc", "ABCD1234", 60), Code("x2", "Müller", "ABCD1234", 60)]
     assert read_codes(popup.encode([]).decode()) == []
     assert (ago(100, 130), ago(100, 230)) == ("just now", "2 min ago") and colour(0x1F6FEB) == 0xEB6F1F
+
+
+def _oracle(text, pod="acme", frm=None, subject="Confirm Your Identity"):
+    return message(frm or f"{pod}.fa.sender@workflow.mail.us2.cloud.oracle.com", subject, text)
+
+
+ASK = "Use this one-time pass code to confirm your identity for your job application: 482913"
+
+
+@pytest.mark.parametrize("msg,code", [
+    (_oracle(ASK), "482913"),
+    (_oracle(ASK, pod="globex"), None),                                          # another employer's Oracle
+    (_oracle(ASK, frm="Acme Careers <jobs@acme.example>"), "482913"),            # the employer's own address
+    (_oracle(ASK + " at Globex", frm="Careers <jobs@globex.example>"), None),    # names another company of yours
+    (_oracle(ASK, frm="Ashby <no-reply@ashbyhq.com>"), None),                    # another job site, does not say whose
+    (_oracle("Confirm your identity for your job application: 482913 or 551200"), None),      # which one? not guessed
+    (_oracle("Your verification code for your job application is 4829"), None),  # not the length asked for
+    (_oracle("Your sign-in code is 482913", frm="Bank <info@bank.example>", subject="Sign-in code"), None),
+])
+def test_only_a_code_meant_for_this_form_is_typed(msg, code):
+    from autoapply.codes import code_for
+    assert code_for(msg, "Acme", "oracle", "acme.fa.us2.oraclecloud.com", 6, ["Acme", "Globex"]) == code
+
+
+def test_waiting_for_mail_can_be_stopped():
+    import threading
+    import time
+    from autoapply.mailbox import Mailbox, now_utc
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    t = time.monotonic()
+    box = Mailbox("imap.example", "jane@example.com", "x", fetch=lambda since: [], poll_s=5)
+    assert box.wait_for(lambda m: None, now_utc(), 30, stop=stop) is None and time.monotonic() - t < 3
+
+
+def test_a_code_email_is_used_once(make_ctx, monkeypatch):
+    """Two Oracle forms of one company: the second must wait for its own email."""
+    import asyncio
+    from autoapply.browser import submit
+
+    async def six(page):
+        return [], 6
+    monkeypatch.setattr(submit, "code_fields", six)
+    ctx = make_ctx()
+    ctx.profile.mail.enabled = True
+    ctx.mail_fetch = lambda since: [_oracle(ASK)]
+    keys = ["oracle:acme.fa.us2.oraclecloud.com:CX_1/1", "oracle:acme.fa.us2.oraclecloud.com:CX_1/2"]
+    for k in keys:
+        ctx.ledger.upsert_discovered(k, {"source_name": "s", "source_ref": k, "company": "Acme", "title": "Engineer",
+                                         "role": "backend", "posted_at": "2026-12-20"})
+    from datetime import timedelta
+    from autoapply.mailbox import now_utc
+    since = now_utc() - timedelta(seconds=30)
+    got = [asyncio.run(submit.find_code(ctx, k, None, since, timeout_s=0.2)) for k in keys]
+    assert got == ["482913", None]
