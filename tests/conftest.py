@@ -70,6 +70,8 @@ def default_responder(params: dict):
         return {"fields": out}
     if "cover letter" in system:
         return "Dear team, I built Python services at Acme. Jane Doe"
+    if "copy the education, jobs and skills" in system:
+        return {"education": [], "jobs": [], "skills": []}
     raise AssertionError("unexpected prompt")
 
 

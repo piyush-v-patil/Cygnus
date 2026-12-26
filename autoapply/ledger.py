@@ -332,6 +332,14 @@ class Ledger:
         self.db.execute("INSERT OR REPLACE INTO details VALUES (?,?,?,?)",
                         (key, description, json.dumps(questions), now_iso()))
 
+    def note(self, k: str) -> str | None:
+        """A small thing worth keeping between runs (what was read from a resume)."""
+        row = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def keep_note(self, k: str, v: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (k, v))
+
     def details(self, key: str) -> dict | None:
         r = self.db.execute("SELECT * FROM details WHERE posting_key=?", (key,)).fetchone()
         if not r:
