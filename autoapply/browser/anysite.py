@@ -426,10 +426,12 @@ async def _choose(page, root, loc, value: str, typed: bool) -> None:
         raise FillError(f"the list has no option {value!r}")
     text = options[pick]
     opts = root.locator(OPTIONS)
-    for i in range(min(await opts.count(), 300)):
-        if " ".join((await opts.nth(i).inner_text()).split()) == text:
-            await opts.nth(i).click(timeout=5000)
-            return
+    for _ in range(3):                                   # the list may be drawn again just now
+        for i in range(min(await opts.count(), 300)):
+            if " ".join((await opts.nth(i).inner_text()).split()) == text:
+                await opts.nth(i).click(timeout=5000)
+                return
+        await asyncio.sleep(0.4)
     raise FillError(f"could not pick {value!r}")
 
 
@@ -500,7 +502,7 @@ CONTACT = {                       # canonical detail -> the whole label of a que
     "email": r"((confirm|verify|re ?enter|repeat|re ?type)( your)? )?e ?mail( address)?",
     "phone": r"(mobile |cell |primary |home |contact )?(phone|telephone|mobile|cell)( number)?( mobile| cell)?",
     "address": r"(street |home |mailing )?address( line)?( 1)?|street", "city": r"city|town|city town",
-    "state": r"state|state province|province|state region|region", "zip": r"zip|zip code|postal code|zip postal code|postcode",
+    "state": r"state|state province|province|state region|region", "zip": r"zip|zip code|postal code|zip postal code|postcode", "county": r"county|county parish",
     "phone country": r"(phone )?country (phone |calling |dialing )?code", "country": r"country|country region|country of residence", "location": r"(current )?location|location city",
     "linkedin": LINK_TO + r"linked ?in( profile| page)?( url| link)?( if you have one)?",
     "github": LINK_TO + r"git ?hub( profile| page| account)?( url| link)?( if you have one)?",
@@ -539,6 +541,40 @@ def contact_facts(ctx) -> dict[str, str]:
     if "full name" not in facts and "first name" in facts and "last name" in facts:
         facts["full name"] = f"{facts['first name']} {facts['last name']}"
     return facts
+
+
+async def fill_address(ctx, page, fields: list[Field], run: "Run") -> set[str]:
+    """An address made of linked lists. Returns the fields that wait for your answer on another."""
+    from . import address
+    from .fill import PlanEntry, _missing
+    before = address.linked(fields)
+    if not before or not any(f.empty for f in before.values()):
+        return set()
+    if run.facts is None:
+        run.facts = contact_facts(ctx)
+    yours = {n: e.get("value") for (q, _), e in run.known.items() if (n := contact_name(q)) and isinstance(e.get("value"), str)}
+    saved = {n: a.answer for a in ctx.answers.items if (n := contact_name(a.question)) == "county" and isinstance(a.answer, str)}
+    facts = {**run.facts, **saved, **yours}
+    if before.get("county") is not None and not before["county"].empty:
+        facts["county"] = before["county"].value
+    run.step("filling the address")
+
+    async def read():
+        return (await look(page, run.hints, applied=True)).fields
+    now, ask = await address.fill_linked(page, fields, facts, read)
+    for name, f in now.items():
+        old = next((x for x in fields if x.key == f.key), None)
+        if old is None or f.empty:
+            continue
+        if old.empty:
+            run.plan[:] = [p for p in run.plan if p.key != f.key]
+            mine = facts.get(name) and (name == "address" or address.same(name, f.value.split(",")[0], facts[name]))
+            run.plan.append(PlanEntry(f.key, f.label, f.kind, f.value, "contact" if mine else "site", f.required, f.options))
+        old.value = f.value
+    if not ask:
+        return set()
+    run.missing.append({**_missing(now["county"], "your ZIP code lies in more than one county"), "options": ask, "required": True})
+    return {f.key for n, f in now.items() if f.empty and n != "county" and facts.get(n)}
 
 
 async def fill_known_facts(ctx, page, fields: list[Field], run: "Run") -> None:
@@ -724,6 +760,7 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
     """Fill the page that is showing. What only you can answer goes to run.missing.
     `late`: only questions that came up after the page was filled (an address, once the country is in)."""
     from .fill import _missing, PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note, stop_if_applied
+    from .entries import fill_entries, is_open
     before = {f.key: f.value for f in lk.fields}
     run.guessed = {f.key for f in lk.fields if f.kind == "text" and not f.empty}
     ahead = None
@@ -742,12 +779,18 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
     skip = {k} if not late and (k := await _attach_resume(ctx, page, lk, run)) else set()
     if not late and any(p.source == "resume" for p in run.plan):
         lk = await _settled(page, run.hints)
+    if not late and await fill_entries(ctx, page, lk, run):
+        lk = await look(page, run.hints)
+        if run.missing and await is_open(lk.root):          # the entry you had open waits for your answer
+            run.seen = {f.key for f in lk.fields}
+            return lk
     done = {p.key for p in run.plan} | {m["key"] for m in run.missing}
     for f in lk.fields:
         if not f.empty and f.visible and f.kind != "file" and f.key not in done:
             run.plan.append(PlanEntry(f.key, f.label, f.kind, f.value, "simplify" if f.key in by_simplify else "site",
                                       f.required, f.options, note=legal_note(f, ctx.profile)))
     seen = run.seen = set(run.seen) if late else set()
+    waiting: set[str] = set()                 # filled once you have answered another question
     for _ in range(3):                        # an answer can bring up another question
         new = [f for f in lk.fields if f.key not in seen and f.visible]
         if not new:
@@ -758,6 +801,8 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
                 run.missing.append({**_missing(f, "your signature: only you can sign the application"), "no_bank": True,
                                     "suggested": contact_facts(ctx).get("full name"), "from": "your name on earlier forms"})
         new = [f for f in new if f.key not in {m["key"] for m in run.missing}]
+        waiting |= await fill_address(ctx, page, new, run)
+        new = [f for f in new if f.key not in waiting | {m["key"] for m in run.missing}]
         await fill_known_facts(ctx, page, new, run)
         await fill_blanks(ctx, page, new, skip | {p.key for p in run.plan} | {m["key"] for m in run.missing}, run.plan,
                           run.missing, run.generated, run.posting, run.desc, run.resume_text, run.step, known=run.known,
@@ -765,6 +810,7 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
         await asyncio.sleep(0.4)
         lk = await look(page, run.hints)
     await final_check(page, run.hints, run.plan, run.missing)
+    run.missing[:] = [m for m in run.missing if m["key"] not in waiting]
     return await look(page, run.hints)
 
 

@@ -189,7 +189,8 @@ SITES: dict[str, Site] = {s.name: s for s in (
          submit="[class*='apply-flow-pagination'] button[aria-label^='Submit'], [class*='apply-flow-pagination'] button:has-text('Submit')",
          error=".input-row__validation, .input-row--invalid [role=alert]", container=".input-row",
          # sleeps: Next is grey only while the page loads something (after the resume import, a country, ...)
-         hints={"sleeps": True, "emails_code": True}),
+         # entries: jobs and schools are entries you open, fill and save one by one
+         hints={"sleeps": True, "emails_code": True, "entries": True}),
     # ---- one page, no account
     Site("smartrecruiters", "SmartRecruiters",
          _first(_path(r"^/(?P<co>[^/]+)/(?P<id>\d{6,})", r"^jobs\.smartrecruiters\.com$"),

@@ -1,0 +1,80 @@
+<!doctype html><meta charset="utf-8"><title>Backend Engineer - Acme</title>
+<!-- The two parts of an Oracle Recruiting application that are more than plain fields:
+     1. an address of linked lists: each is looked up as you type and offers "60504, Aurora, DuPage, IL";
+        a pick fills the levels above it and empties those below; the street box suggests addresses
+     2. jobs and schools as entries (tiles) that the resume import left incomplete: a pencil that shows under
+        the pointer, a form with Cancel and Save, month and year lists, and a note before a job is added.
+     ?two: the ZIP lies in two counties. ?timeline: the other layout of the entries. ?nosave: saving never works.
+     ?left: the school comes from a list, one entry has "Other", and a job was left open without its employer -->
+<style>section{display:none}.on{display:block}.list{display:none}.open{display:block}input,button{min-height:20px}
+.apply-flow-profile-item-tile__edit-item-icon,.beautiful-timeline-item__actions{visibility:hidden}
+[data-profile-item-tile]:hover .apply-flow-profile-item-tile__edit-item-icon,[data-profile-item-tile]:hover .beautiful-timeline-item__actions{visibility:visible}</style>
+<h1 id="h"></h1>
+<section data-t="Address"></section>
+<section data-t="Experience"><div id="edu"></div><div id="exp"></div></section>
+<section data-t="Review and Submit"><p>Check what you entered.</p></section>
+<footer class="apply-flow-pagination"><button id="next" aria-label="Next">Next</button><button id="send" aria-label="Submit" hidden>Submit</button></footer>
+<dialog id="note"><h2>Employment history</h2><p>Ensure that it is complete.</p><footer><button type="button">OK</button></footer></dialog>
+<script>
+const P=new URLSearchParams(location.search),$=(q,r=document)=>r.querySelector(q),$$=(q,r=document)=>[...r.querySelectorAll(q)];
+const el=(h)=>{const d=document.createElement('div');d.innerHTML=h;return d.firstElementChild};
+let id=1; window.log=[];
+// a list: get(text) -> [[label, value]], pick(value)
+function combo(box,name,label,req,get,pick,wait=150){
+  const i=id++, row=el(`<div class="input-row"><label for="${name}-${i}">${label}${req?' <span class="required">*</span>':''}</label><div class="cx-select">
+    <input id="${name}-${i}" name="${name}" role="combobox" aria-haspopup="grid" autocomplete="off" ${req?'required':''}><div class="list" role="grid"></div></div></div>`);
+  const inp=$('input',row), list=$('.list',row); let t; inp.dataset.kept='';
+  const open=()=>{clearTimeout(t);t=setTimeout(()=>{list.innerHTML='';const q=inp.value===inp.dataset.kept?'':inp.value.toLowerCase();
+    get(q).forEach(([l,v])=>{const o=el(`<div role="row"><div role="gridcell"></div></div>`);o.firstElementChild.textContent=l;
+      o.onclick=()=>{list.classList.remove('open');pick(v,inp)};list.append(o)});list.classList.toggle('open',!!list.children.length)},wait)};
+  inp.onclick=open;inp.oninput=open;inp.onkeydown=e=>{if(e.key==='Escape')list.classList.remove('open')};
+  inp.set=v=>{inp.value=inp.dataset.kept=v||''}; if(name!=='addressLine1')inp.onblur=()=>setTimeout(()=>{list.classList.remove('open');inp.value=inp.dataset.kept},200);
+  box.append(row);return inp}
+// ---- address
+const PLACES=[['60504','Aurora','DuPage','IL'],['60502','Aurora','DuPage','IL'],['60504','Eola','DuPage','IL'],['60504','Aurora Hills','Arlington','VA'],['29401','Charleston','Charleston','SC']];
+if(P.has('two')) PLACES.push(['60504','Aurora','Kane','IL']);
+const A=$('section'), geo={};
+const street=combo(A,'addressLine1','Address Line 1',true,q=>q.startsWith('120 ex')?[['120 Example City Blvd, Boston, MA 02110',['02110','Boston','Suffolk','MA']],['120 Example City Blvd, Aurora, IL 60504',P.has('two')?null:PLACES[0]]]:[],
+  (v,i)=>{i.value='120 Example City B';if(v)setTimeout(()=>LV.forEach((n,k)=>geo[n].set(v[k])),300)});   // what it keeps is cut off
+const LV=['postalCode','city','region1','region2'],LAB=['ZIP Code','City','County','State'];
+[0,1,3,2].forEach(k=>geo[LV[k]]=combo(A,LV[k],LAB[k],true,q=>{if(!q&&k<3)return [];const s=new Map();PLACES.filter(p=>p[k].toLowerCase().startsWith(q)).forEach(p=>s.set(p.slice(k).join(', '),p));return [...s]},
+  p=>{log.push('pick '+LV[k]);LV.forEach((n,j)=>geo[n].set(j>=k?p[j]:''))}));
+// ---- entries
+const TL=P.has('timeline'), months='January February March April May June July August September October November December'.split(' ');
+const DEF={edu:{n:106,name:'Education',f:[['contentItemId','Degree',1,["Associate's Degree","Bachelor's Degree","Master's Degree",'Doctorate']],['educationalEstablishment','School',1],['major','Major',1],['startDate','Start Date',1,'d'],['endDate','End Date',1,'d'],['gpa','GPA',0]]},
+ exp:{n:129,name:'Experience',f:[['employerName','Employer Name',1],['jobTitle','Job Title',1],['startDate','Start Date',1,'d'],['endDate','End Date',1,'d'],['currentJobFlag','Current Job',0,'c'],['countryCode','Country',1,['India','United Kingdom','United States']],['responsibilities','Responsibilities',1,'t'],['reason','Reason for Leaving',0]]}};
+const SCHOOLS=['Northwind College','State University - Aurora','State University - Springfield','Other'];
+if(P.has('left')) DEF.edu.f[1].push(SCHOOLS);
+window.items=P.has('left')?{edu:[{major:'Computer Science'},{educationalEstablishment:'Other',major:'Information Technology'}],exp:[]}:{edu:[{educationalEstablishment:'State University',major:'Computer Science'}],exp:[{employerName:'Acme Corp',jobTitle:'Software Engineer',startDate:'June 2023'}]};
+const lacks=(k,o)=>DEF[k].f.filter(([n,,r])=>r&&!o[n]&&!(n==='endDate'&&o.currentJobFlag)).map(f=>f[1]);
+function draw(){['edu','exp'].forEach(k=>{const b=$('#'+k),d=DEF[k];b.className=TL?'timeline-container':'profile-item-container';b.innerHTML=`<h2>${d.name}</h2>`;
+  items[k].forEach(o=>{const bad=lacks(k,o).length,t=TL?el(`<div class="beautiful-timeline-item" data-profile-item-tile="true"><span></span><div class="beautiful-timeline-item__actions"><button class="beautiful-timeline-item__edit-icon" title="Change"></button></div></div>`)
+     :el(`<div data-qa="profileItem${d.n}" class="apply-flow-profile-item-tile"><div data-profile-item-tile="true"><span></span><button class="apply-flow-profile-item-tile__edit-item-icon" title="Edit"></button></div></div>`);
+    $('span',t).innerText=(k==='edu'?[o.major,o.educationalEstablishment]:[o.jobTitle,o.employerName]).join('\n')+' '+(o.startDate||'')+(bad?`\nFields to fix: ${bad}`:'');
+    const x=t.matches('[data-profile-item-tile]')?t:$('[data-profile-item-tile]',t);x.setAttribute('data-profile-item-invalid',String(!!bad));
+    $('button',t).onclick=()=>form(k,o);b.append(t)});
+  const add=el(TL?`<button class="work-and-education-timeline-add-button">Add ${d.name}</button>`:`<button class="apply-flow-profile-item-tile__new-tile" data-qa="add${d.n}">Add ${d.name}</button>`);
+  add.onclick=()=>{if(k==='exp'){$('#note').show();$('#note button').onclick=()=>{$('#note').close();form(k,null)}}else form(k,null)};b.append(add)})}
+function form(k,o,typed){const b=$('#'+k),v={...o,...typed},f=el(`<div class="${TL?'standard-apply-flow-timeline-form':''}"></div>`);$$('button',b).slice(-1)[0].remove();
+  DEF[k].f.forEach(([n,l,r,t])=>{
+    if(t==='d'){const [m,y]=(v[n]||' ').split(' ');const w=el('<div class="input-row"></div>');let M=m,Y=y;const up=()=>{v[n]=M&&Y?M+' '+Y:''};
+      combo(w,'month',l+' Month',false,q=>months.filter(x=>x.toLowerCase().startsWith(q)).map(x=>[x,x]),(x,i)=>{i.set(x);M=x;up()}).set(m);
+      combo(w,'year',l+' Year',false,q=>[...Array(20)].map((_,j)=>String(2026-j)).filter(x=>x.startsWith(q)).map(x=>[x,x]),(x,i)=>{i.set(x);Y=x;up()}).set(y);w.dataset.n=n;f.append(w)}
+    else if(Array.isArray(t)) combo(f,n,l,!!r,q=>t.filter(x=>x.toLowerCase().startsWith(q)).map(x=>[x,x]),(x,i)=>{i.set(x);v[n]=x}).set(v[n]);
+    else{const i=id++,w=el(`<div class="input-row"><label for="${n}-${i}">${l}${r?' <span class="required">*</span>':''}</label>${t==='t'?`<textarea id="${n}-${i}" maxlength="60" ${r?'required':''}></textarea>`:`<input id="${n}-${i}" ${t==='c'?'type="checkbox"':''} ${r?'required':''}>`}</div>`),e=w.lastElementChild;
+      if(t==='c'){e.checked=!!v[n];e.onchange=()=>v[n]=e.checked}else{e.value=v[n]||'';e.oninput=()=>v[n]=e.value}f.append(w)}});
+  f.append(el(`<div class="app-dialog__buttons-bar"><button class="cancel-btn">Cancel</button><button class="save-btn">Save</button></div>`));
+  $('.cancel-btn',f).onclick=draw;
+  $('.save-btn',f).onclick=()=>{$$('.input-row__validation',f).forEach(e=>e.remove());const l=lacks(k,v);if(P.has('nosave'))l.push('server');
+    if(l.length)return l.forEach(x=>f.lastElementChild.before(el(`<span class="input-row__validation" role="alert">${x==='server'?'Something went wrong.':`The ${x} field is required.`}</span>`)));
+    setTimeout(()=>{if(o)Object.assign(o,v);else items[k].push(v);draw()},300)};
+  b.append(f)}
+// ---- pages
+const S=$$('section');let at=0;const show=i=>{at=i;S.forEach((s,n)=>s.classList.toggle('on',n===i));$('#h').textContent=S[i].dataset.t;$('#next').hidden=i===2;$('#send').hidden=i!==2;if(i===1){draw();if(P.has('left'))form('exp',null,{jobTitle:'Software Engineer Intern',startDate:'May 2022',endDate:'August 2022'})}};
+$('#next').onclick=()=>{$$('.err').forEach(e=>e.remove());const no=t=>S[at].append(el(`<p class="err input-row__validation" role="alert">${t}</p>`));
+  if(at===0){const l=$$('input',A).filter(i=>!i.value);if(l.length)return no('This field is required.')}
+  if(at===1&&['edu','exp'].some(k=>items[k].some(o=>lacks(k,o).length)))return no('Correct the entries.');
+  setTimeout(()=>show(at+1),300)};
+window.state=()=>({street:street.value,...Object.fromEntries(LV.map(n=>[n,geo[n].value])),items});
+show(0);
+</script>
