@@ -553,7 +553,8 @@ async def fill_address(ctx, page, fields: list[Field], run: "Run") -> set[str]:
     if run.facts is None:
         run.facts = contact_facts(ctx)
     yours = {n: e.get("value") for (q, _), e in run.known.items() if (n := contact_name(q)) and isinstance(e.get("value"), str)}
-    facts = {**run.facts, **yours}
+    saved = {n: a.answer for a in ctx.answers.items if (n := contact_name(a.question)) == "county" and isinstance(a.answer, str)}
+    facts = {**run.facts, **saved, **yours}
     if before.get("county") is not None and not before["county"].empty:
         facts["county"] = before["county"].value
     run.step("filling the address")

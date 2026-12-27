@@ -156,6 +156,15 @@ def test_a_zip_in_two_counties_is_asked(ectx):
 
 
 @pytest.mark.browser
+def test_a_county_you_saved_is_not_asked_again(ectx):
+    ctx = ectx("oracle_entries.html?two")
+    ctx.answers.add("County", "choice", "Kane County")        # the list says "Kane"
+    s, = go(ctx, ORACLE, state)
+    assert (s["postalCode"], s["city"], s["region1"], s["region2"]) == ("60504", "Aurora", "Kane", "IL")
+    assert not any("county" in m["label"].lower() for m in ctx.ledger.application(ORACLE)["missing"])
+
+
+@pytest.mark.browser
 def test_an_entry_you_removed_stays_away(ectx):
     ctx = ectx("oracle_entries.html")
 
