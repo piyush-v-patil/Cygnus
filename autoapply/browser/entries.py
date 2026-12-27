@@ -104,10 +104,19 @@ def pick_degree(mine: str, options: list[str]) -> list[str]:
     return plain_level[:1] or near
 
 
+def school_spellings(name: str) -> list[str]:
+    """What to type into a list of schools: "X University at Y" may stand there as "X University - Y"."""
+    m = re.match(r"(.+?)(?:\s+at\s+|\s*,\s*|\s+[-\u2013]\s+)(.+)$", name)
+    out = [name, *([f"{m[1]} - {m[2]}", f"{m[1]}, {m[2]}", f"{m[1]} at {m[2]}", f"{m[1]} {m[2]}", m[1]] if m else []), " ".join(name.split()[:3])]
+    return list(dict.fromkeys(out))
+
+
 def matching(text: str, items: list[dict], taken: set[int]) -> int | None:
     """Which job or school of your resume an entry on the page is."""
     flat, best = f" {plain(text)} ", (0, None)
     here = _words(text)
+    lines = [x for x in (re.sub(r"[\d/ .\u2013-]+(present)?$", "", y.strip(), flags=re.I) for y in text.splitlines())
+             if x and not re.match(r"fields? to fix", x, re.I)]
     for i, e in enumerate(items):
         if i in taken:
             continue
@@ -115,7 +124,11 @@ def matching(text: str, items: list[dict], taken: set[int]) -> int | None:
         n = _words(name)
         score = 3 if n and n <= here else 0
         title = e.get("title") or e.get("field") or ""
-        score += 2 if title and f" {plain(title)} " in flat else 0
+        titled = bool(title) and f" {plain(title)} " in flat
+        score += 2 if titled else 0
+        rest = [x for x in lines if plain(x) != plain(title)]
+        if not score > 2 and titled and (not rest or e.get("school") and all(plain(x) == "other" for x in rest)):
+            score += 1                                      # its school is "Other" there, or the name is what lacks
         if e.get("start") and any(tuple(d) == tuple(e["start"]) for d in read_dates(text)[0]):
             score += 2
         if score >= 3 and score > best[0]:
@@ -168,8 +181,8 @@ class _Entry:
                 return fit[0]
             self.choices[f.key] = fit
             return None
-        for text in typed:
-            fit = list(dict.fromkeys(await _lines(f, text, good, 3, all_of_them=choose is not None)))
+        for n, text in enumerate(typed):
+            fit = list(dict.fromkeys(await _lines(f, text, good, 1.5 if n else 3, all_of_them=choose is not None)))
             fit = choose(fit) if choose else fit[:1]
             if len(fit) == 1 and await _pick(f, fit[0]):
                 return fit[0]
@@ -226,15 +239,20 @@ class _Entry:
                 cut = value[: f.max_length + 1]
                 value = cut.rsplit("\n", 1)[0] if "\n" in cut else cut.rsplit(" ", 1)[0]
             await fill_any(self.page, f, value)
+            await asyncio.sleep(0.1)
+            if not (await self.root.locator(f'[data-aa-key="{f.key}"]').first.input_value()).strip():
+                return False                               # drawn again just then
         elif mine:
             await fill_any(self.page, f, value)
         elif what == "degree":
             value = await self._list(f, ["", (level(value) or value).title()], lambda x: bool(pick_degree(value, [x])),
                                      lambda xs: pick_degree(str(self.facts["degree"]), xs))
         elif what in ("school", "employer"):
-            short = " ".join(value.split()[:3])
-            value = await self._list(f, [value, short, "Other"], lambda x: _words(x) == _words(value) or plain(x) in ("other", "other not listed", "not listed"),
-                                     lambda xs: ([x for x in xs if _words(x) == _words(value)] or xs)[:1])
+            mine_is, asked = _words(value), school_spellings(value) if what == "school" else [value]
+            initials = re.search(r"\b[A-Z]{2,5}\b", value)       # "UNC": listed under its full name, so not "Other"
+            value = await self._list(f, asked, lambda x: _words(x) == mine_is)
+            if not value and not initials and what == "school":
+                value = await self._list(f, ["Other"], lambda x: plain(x) in ("other", "other not listed", "not listed"))
         elif what == "state":
             full = STATES.get(value.lower(), value.lower())
             value = await self._list(f, [full.title(), value], lambda x: plain(x.split(",")[0], "state") == full)
@@ -251,7 +269,11 @@ class _Entry:
     async def fill(self) -> None:
         tried: dict[str, int] = {}
         for _ in range(4):                                 # an answer can bring up another question or draw a list again
-            new = [f for f in (await self.fields())[0] if tried.get(f.key, 0) < 2]
+            now = (await self.fields())[0]
+            for f in now:                                  # it went in, and the page dropped it again
+                if f.empty and tried.get(f.key) == 2 and "entry:" + normalize_question(self.label(f.label.strip(" *"))) in self.plan:
+                    tried[f.key] = 1
+            new = [f for f in now if tried.get(f.key, 0) < 2]
             if not new:
                 return
             dates: dict[str, list[Field]] = {}
@@ -277,8 +299,9 @@ class _Entry:
             for base, group in dates.items():
                 await attempt(group, self._when(group, base, asks(base)))
 
-    async def save(self) -> bool:
-        """Save it. False: the site wants something that you must say (run.missing)."""
+    async def save(self, leave_open: bool = False) -> bool:
+        """Save it. False: the site wants something that you must say (run.missing). An entry that
+        you had open stays open then (`leave_open`): what you typed is in it."""
         from .fill import _missing
         before = (await read(self.root))["said"]
         await self.root.locator(SAVE).locator("visible=true").first.click(timeout=8000)
@@ -316,7 +339,8 @@ class _Entry:
             raise _stuck("finish_by_hand", f"{self.name}: {('; '.join(said) or 'the entry could not be saved')[:200]}. Correct it in the "
                          "open tab and save it there, then click Keep filling")
         self.run.missing.extend(asked.values())
-        await self.close()                                  # nothing of it is kept, so nothing is recorded
+        if not leave_open:
+            await self.close()                              # nothing of it is kept, so nothing is recorded
         return False
 
     async def close(self) -> None:
@@ -329,6 +353,13 @@ class _Entry:
             await asyncio.sleep(0.3)
         except Exception as e:  # noqa: BLE001
             log.debug("the entry did not close: %s", type(e).__name__)
+
+
+async def is_open(root) -> bool:
+    try:
+        return (await read(root))["keys"] is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def read(root) -> dict:
@@ -413,7 +444,8 @@ async def fill_entries(ctx, page, lk, run) -> bool:
             if (i := matching(text, people[k], set())) is not None:
                 e.name, e.facts = name_of(people[k][i], text), people[k][i]
         await e.fill()
-        await e.save()
+        if not await e.save(leave_open=True):
+            return True
         now = await read(root)
 
     taken: dict[str, set[int]] = {"education": set(), "jobs": set()}

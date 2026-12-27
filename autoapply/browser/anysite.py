@@ -760,7 +760,7 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
     """Fill the page that is showing. What only you can answer goes to run.missing.
     `late`: only questions that came up after the page was filled (an address, once the country is in)."""
     from .fill import _missing, PlanEntry, correct_legal_answers, fill_blanks, final_check, legal_note, stop_if_applied
-    from .entries import fill_entries
+    from .entries import fill_entries, is_open
     before = {f.key: f.value for f in lk.fields}
     run.guessed = {f.key for f in lk.fields if f.kind == "text" and not f.empty}
     ahead = None
@@ -781,6 +781,9 @@ async def fill_page(ctx, page, lk: Look, run: Run, simplify: bool = True, late: 
         lk = await _settled(page, run.hints)
     if not late and await fill_entries(ctx, page, lk, run):
         lk = await look(page, run.hints)
+        if run.missing and await is_open(lk.root):          # the entry you had open waits for your answer
+            run.seen = {f.key for f in lk.fields}
+            return lk
     done = {p.key for p in run.plan} | {m["key"] for m in run.missing}
     for f in lk.fields:
         if not f.empty and f.visible and f.kind != "file" and f.key not in done:

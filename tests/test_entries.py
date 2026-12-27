@@ -1,5 +1,6 @@
 """An Oracle address of linked lists, and its jobs and schools as entries to complete: the
 real page fills one level from another, and the resume import leaves "Fields to fix"."""
+import json
 from datetime import date
 from pathlib import Path
 
@@ -41,10 +42,13 @@ SAID = {"education": [
 
 @pytest.fixture
 def ectx(actx, transport, profile_dir):  # noqa: F811
-    def _make(page):
+    def _make(page, *swap):
+        resume, said = RESUME, json.dumps(SAID)
+        for a, b in swap:
+            resume, said = resume.replace(a, b), said.replace(a, b)
         for f in profile_dir.resumes.iterdir():
-            f.write_text(RESUME, encoding="utf-8")
-        transport.responder = lambda p: SAID if "copy the education" in p["system"][0]["text"] else default_responder(p)
+            f.write_text(resume, encoding="utf-8")
+        transport.responder = lambda p: json.loads(said) if "copy the education" in p["system"][0]["text"] else default_responder(p)
         ctx = actx(page)
         ctx.ledger.upsert_application("greenhouse:old:1", fill_plan=[
             {"key": k, "label": k, "kind": "text", "value": v, "source": "simplify"} for k, v in HOME.items()])
@@ -96,6 +100,18 @@ def test_two_jobs_at_one_company_are_told_apart():
     assert entries.matching("Engineer\nAcme Corp 01/2021 - 05/2023", jobs, set()) == 1
     assert entries.matching("Senior Engineer\nAcme Corporation", jobs, set()) == 0
     assert entries.matching("Engineer\nGlobex", jobs, set()) is None
+
+
+def test_schools_as_the_list_writes_them():
+    assert "State University - Aurora" in entries.school_spellings("State University at Aurora")
+    assert entries._words("State University - Aurora") == entries._words("State University at Aurora")
+    mine = [{"school": "State University at Aurora", "field": "Computer Science"},
+            {"school": "Example Institute", "field": "Information Technology"}]
+    assert entries.matching("Computer Science\nState University - Aurora", mine, set()) == 0
+    assert entries.matching("Information Technology\nOther", mine, set()) == 1
+    assert entries.matching("Information Technology\nNorthwind College", mine, set()) is None
+    jobs = [{"employer": "Globex", "title": "Software Engineer Intern", "start": (2022, 5)}]
+    assert entries.matching("Software Engineer Intern\nMay\n2022\nAugust\n2022", jobs, set()) == 0
 
 
 def test_address_lines_that_are_yours():
@@ -162,6 +178,25 @@ def test_a_county_you_saved_is_not_asked_again(ectx):
     s, = go(ctx, ORACLE, state)
     assert (s["postalCode"], s["city"], s["region1"], s["region2"]) == ("60504", "Aurora", "Kane", "IL")
     assert not any("county" in m["label"].lower() for m in ctx.ledger.application(ORACLE)["missing"])
+
+
+@pytest.mark.browser
+def test_school_list_and_a_job_left_open(ectx):
+    ctx = ectx("oracle_entries.html?left", ("State University", "State University at Aurora"))
+
+    async def answer(ctx, bs, tab):
+        a = ctx.ledger.application(ORACLE)
+        assert [m["label"] for m in a["missing"]] == ["Globex, Software Engineer Intern: Country"], a["missing"]
+        typed = await tab.evaluate("[...document.querySelectorAll('#exp input')].map(e => e.value)")
+        assert "Globex" in typed and "Software Engineer Intern" in typed      # it is still open, with the employer in
+        save_answers(ctx.ledger, ctx.answers, ORACLE, {a["missing"][0]["key"]: "India"})
+        return await anysite.resume(ctx, tab, ORACLE)
+    ready, s = go(ctx, ORACLE, answer, state)
+    assert ready is True, ctx.ledger.application(ORACLE)["missing"]
+    edu, exp = s["items"]["edu"], s["items"]["exp"]
+    assert [(e["educationalEstablishment"], e["contentItemId"]) for e in edu] == [
+        ("State University - Aurora", "Master's Degree"), ("Other", "Bachelor's Degree")]
+    assert [(e["employerName"], e["startDate"]) for e in exp] == [("Globex", "May 2022"), ("Acme Corp", "June 2023")]
 
 
 @pytest.mark.browser

@@ -4,7 +4,8 @@
         a pick fills the levels above it and empties those below; the street box suggests addresses
      2. jobs and schools as entries (tiles) that the resume import left incomplete: a pencil that shows under
         the pointer, a form with Cancel and Save, month and year lists, and a note before a job is added.
-     ?two: the ZIP lies in two counties. ?timeline: the other layout of the entries. ?nosave: saving never works -->
+     ?two: the ZIP lies in two counties. ?timeline: the other layout of the entries. ?nosave: saving never works.
+     ?left: the school comes from a list, one entry has "Other", and a job was left open without its employer -->
 <style>section{display:none}.on{display:block}.list{display:none}.open{display:block}input,button{min-height:20px}
 .apply-flow-profile-item-tile__edit-item-icon,.beautiful-timeline-item__actions{visibility:hidden}
 [data-profile-item-tile]:hover .apply-flow-profile-item-tile__edit-item-icon,[data-profile-item-tile]:hover .beautiful-timeline-item__actions{visibility:visible}</style>
@@ -42,7 +43,9 @@ const LV=['postalCode','city','region1','region2'],LAB=['ZIP Code','City','Count
 const TL=P.has('timeline'), months='January February March April May June July August September October November December'.split(' ');
 const DEF={edu:{n:106,name:'Education',f:[['contentItemId','Degree',1,["Associate's Degree","Bachelor's Degree","Master's Degree",'Doctorate']],['educationalEstablishment','School',1],['major','Major',1],['startDate','Start Date',1,'d'],['endDate','End Date',1,'d'],['gpa','GPA',0]]},
  exp:{n:129,name:'Experience',f:[['employerName','Employer Name',1],['jobTitle','Job Title',1],['startDate','Start Date',1,'d'],['endDate','End Date',1,'d'],['currentJobFlag','Current Job',0,'c'],['countryCode','Country',1,['India','United Kingdom','United States']],['responsibilities','Responsibilities',1,'t'],['reason','Reason for Leaving',0]]}};
-window.items={edu:[{educationalEstablishment:'State University',major:'Computer Science'}],exp:[{employerName:'Acme Corp',jobTitle:'Software Engineer',startDate:'June 2023'}]};
+const SCHOOLS=['Northwind College','State University - Aurora','State University - Springfield','Other'];
+if(P.has('left')) DEF.edu.f[1].push(SCHOOLS);
+window.items=P.has('left')?{edu:[{major:'Computer Science'},{educationalEstablishment:'Other',major:'Information Technology'}],exp:[]}:{edu:[{educationalEstablishment:'State University',major:'Computer Science'}],exp:[{employerName:'Acme Corp',jobTitle:'Software Engineer',startDate:'June 2023'}]};
 const lacks=(k,o)=>DEF[k].f.filter(([n,,r])=>r&&!o[n]&&!(n==='endDate'&&o.currentJobFlag)).map(f=>f[1]);
 function draw(){['edu','exp'].forEach(k=>{const b=$('#'+k),d=DEF[k];b.className=TL?'timeline-container':'profile-item-container';b.innerHTML=`<h2>${d.name}</h2>`;
   items[k].forEach(o=>{const bad=lacks(k,o).length,t=TL?el(`<div class="beautiful-timeline-item" data-profile-item-tile="true"><span></span><div class="beautiful-timeline-item__actions"><button class="beautiful-timeline-item__edit-icon" title="Change"></button></div></div>`)
@@ -52,7 +55,7 @@ function draw(){['edu','exp'].forEach(k=>{const b=$('#'+k),d=DEF[k];b.className=
     $('button',t).onclick=()=>form(k,o);b.append(t)});
   const add=el(TL?`<button class="work-and-education-timeline-add-button">Add ${d.name}</button>`:`<button class="apply-flow-profile-item-tile__new-tile" data-qa="add${d.n}">Add ${d.name}</button>`);
   add.onclick=()=>{if(k==='exp'){$('#note').show();$('#note button').onclick=()=>{$('#note').close();form(k,null)}}else form(k,null)};b.append(add)})}
-function form(k,o){const b=$('#'+k),v={...o},f=el(`<div class="${TL?'standard-apply-flow-timeline-form':''}"></div>`);$$('button',b).slice(-1)[0].remove();
+function form(k,o,typed){const b=$('#'+k),v={...o,...typed},f=el(`<div class="${TL?'standard-apply-flow-timeline-form':''}"></div>`);$$('button',b).slice(-1)[0].remove();
   DEF[k].f.forEach(([n,l,r,t])=>{
     if(t==='d'){const [m,y]=(v[n]||' ').split(' ');const w=el('<div class="input-row"></div>');let M=m,Y=y;const up=()=>{v[n]=M&&Y?M+' '+Y:''};
       combo(w,'month',l+' Month',false,q=>months.filter(x=>x.toLowerCase().startsWith(q)).map(x=>[x,x]),(x,i)=>{i.set(x);M=x;up()}).set(m);
@@ -67,7 +70,7 @@ function form(k,o){const b=$('#'+k),v={...o},f=el(`<div class="${TL?'standard-ap
     setTimeout(()=>{if(o)Object.assign(o,v);else items[k].push(v);draw()},300)};
   b.append(f)}
 // ---- pages
-const S=$$('section');let at=0;const show=i=>{at=i;S.forEach((s,n)=>s.classList.toggle('on',n===i));$('#h').textContent=S[i].dataset.t;$('#next').hidden=i===2;$('#send').hidden=i!==2;if(i===1)draw()};
+const S=$$('section');let at=0;const show=i=>{at=i;S.forEach((s,n)=>s.classList.toggle('on',n===i));$('#h').textContent=S[i].dataset.t;$('#next').hidden=i===2;$('#send').hidden=i!==2;if(i===1){draw();if(P.has('left'))form('exp',null,{jobTitle:'Software Engineer Intern',startDate:'May 2022',endDate:'August 2022'})}};
 $('#next').onclick=()=>{$$('.err').forEach(e=>e.remove());const no=t=>S[at].append(el(`<p class="err input-row__validation" role="alert">${t}</p>`));
   if(at===0){const l=$$('input',A).filter(i=>!i.value);if(l.length)return no('This field is required.')}
   if(at===1&&['edu','exp'].some(k=>items[k].some(o=>lacks(k,o).length)))return no('Correct the entries.');

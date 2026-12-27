@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 
 from .anysite import _close_list, _option_texts, _sel, OPTIONS
 from .fields import Field
@@ -84,7 +85,8 @@ async def _lines(f: Field, text: str, good, wait_s: float, all_of_them: bool = T
         await loc.fill("")
         await loc.press_sequentially(text[:80], delay=15)
     got: list[str] = []
-    for _ in range(int(wait_s / 0.1)):
+    end = time.monotonic() + wait_s                        # by the clock: a list of 500 is slow to read
+    while time.monotonic() < end:
         await asyncio.sleep(0.1)
         got = await _option_texts(f.root)
         if any(good(x) for x in got):
@@ -97,11 +99,16 @@ async def _lines(f: Field, text: str, good, wait_s: float, all_of_them: bool = T
 
 async def _pick(f: Field, line: str) -> bool:
     opts = f.root.locator(OPTIONS)
-    for i in range(min(await opts.count(), 300)):
-        if " ".join((await opts.nth(i).inner_text()).split()) == line:
-            await opts.nth(i).click(timeout=5000)
-            return True
-    return False
+    i = await opts.evaluate_all(
+        "(els, line) => els.findIndex(e => (e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim() === line)", line)
+    if i < 0:
+        return False
+    try:
+        # by its words too: the list may have been drawn again since
+        await opts.nth(i).filter(has_text=line).click(timeout=5000)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 async def _street(page, f: Field, facts: dict) -> bool:
